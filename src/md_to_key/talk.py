@@ -116,6 +116,7 @@ KINDS = {
     "infer": (None, None, None, INK, "mono", "ctr"),
 }
 FLAGS = {"mono", "square", "top", "left", "bold"}
+RELATIONS = ("right-of", "left-of", "below", "above", "in")  # keys that place an object relative to another
 
 # ---------------------------------------------------------------- text runs
 
@@ -476,7 +477,7 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                 elif "=" in t:
                     k, v = t.split("=", 1)
                     o.keys[k] = v.strip('"')
-                    if k in ("right-of", "left-of", "below", "above", "in"):
+                    if k in RELATIONS:
                         o.x = o.y = None  # relative placement replaces absolute
                 else:
                     errors.append(f"line {slide.line}: unknown token {t!r} in: {ln}")
@@ -524,7 +525,7 @@ def layout(slide: Slide, errors: list[str]):
             return
         size(o)
         gap = float(o.keys.get("gap", 40))
-        ref_id = next((o.keys[k] for k in ("right-of", "left-of", "below", "above", "in", "on") if k in o.keys), None)
+        ref_id = next((o.keys[k] for k in RELATIONS + ("on",) if k in o.keys), None)
         ref = slide.objs.get(ref_id) if ref_id else None
         if ref is not None:
             place(ref, stack + (o.id,))
@@ -892,7 +893,7 @@ def add_code(s, c: Code):
     add_text(s, c.x + g["pad"], c.y + g["top"], c.w - g["pad"], len(g["rows"]) * CODE_PITCH, lines, CODE_PT, CODE_PITCH)
 
 
-def emit(slides: list[Slide], out: pathlib.Path):
+def make_deck(slides: list[Slide]) -> Presentation:
     prs = Presentation(str(TEMPLATE))
     for sid in list(prs.slides._sldIdLst):
         prs.part.drop_rel(sid.rId)
@@ -933,7 +934,7 @@ def emit(slides: list[Slide], out: pathlib.Path):
         notes = "\n".join(" ".join(p.split()) for p in paragraphs if p.strip())
         if notes:
             s.notes_slide.notes_text_frame.text = notes
-    prs.save(out)
+    return prs
 
 
 # ---------------------------------------------------------------- lint
@@ -1015,12 +1016,17 @@ def keynote_documents() -> list[str]:
     return [n for n in out.splitlines() if n]
 
 
+def check_closed(key: pathlib.Path, command: str):
+    """Exit if Keynote has a document open under the name of KEY or of KEY without its suffix."""
+    # md-to-key finds the documents it opens by name, so another document with the same name must not be open.
+    clash = sorted(set(keynote_documents()) & {key.stem, key.name})
+    if clash:
+        sys.exit(f"Keynote has {clash[0]} open. Close it and {command} again.")
+
+
 def check_overwrite(out: Outputs, *, force: bool):
     """Exit if saving out.key would lose a document open in Keynote or edits made after the last build."""
-    # The build finds its imported document by name, so a document with the same name must not be open.
-    clash = sorted(set(keynote_documents()) & {out.key.stem, out.key.name})
-    if clash:
-        sys.exit(f"Keynote has {clash[0]} open. Close it and build again.")
+    check_closed(out.key, "build")
     if force or not out.key.exists():
         return
     if not out.record.exists():
@@ -1030,16 +1036,20 @@ def check_overwrite(out: Outputs, *, force: bool):
                  "or pass --force to overwrite them.")
 
 
+def open_in_keynote(path: pathlib.Path, name: str):
+    """Open PATH in Keynote without bringing Keynote to the front, and wait until the document NAME is open."""
+    subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(path)], check=True)
+    for _ in range(60):
+        if name in keynote_documents():
+            return
+        time.sleep(1)
+    sys.exit(f"Keynote did not open {path}. Check Keynote for an import error.")
+
+
 def save_with_keynote(out: Outputs, slides: list[Slide]):
     """Import out.pptx into Keynote, set Magic Move, and save the deck, the PDF, and the PNG previews."""
     stem = out.pptx.stem
-    subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(out.pptx)], check=True)
-    for _ in range(60):
-        if stem in keynote_documents():
-            break
-        time.sleep(1)
-    else:
-        sys.exit(f"Keynote did not open {out.pptx}. Check Keynote for an import error.")
+    open_in_keynote(out.pptx, stem)
     magic = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
     finish = subprocess.run(["osascript", str(HERE / "keynote" / "finish.applescript"), stem, str(out.key), str(out.pdf),
                              magic], timeout=180, capture_output=True, text=True)
@@ -1052,8 +1062,8 @@ def save_with_keynote(out: Outputs, slides: list[Slide]):
     subprocess.run(["pdftoppm", "-r", "36", "-png", str(out.pdf), str(out.png / "slide")], check=True)
 
 
-def load(src: pathlib.Path) -> tuple[list[Slide], list[str]]:
-    slides = parse(src.read_text())
+def load(text: str) -> tuple[list[Slide], list[str]]:
+    slides = parse(text)
     errs: list[str] = []
     prev = None
     for s in slides:
@@ -1064,7 +1074,7 @@ def load(src: pathlib.Path) -> tuple[list[Slide], list[str]]:
 
 
 def write_pptx(src: pathlib.Path, out: Outputs) -> list[Slide]:
-    slides, errors = load(src)
+    slides, errors = load(src.read_text())
     for e in errors:
         print("error:", e, file=sys.stderr)
     if errors:
@@ -1072,7 +1082,7 @@ def write_pptx(src: pathlib.Path, out: Outputs) -> list[Slide]:
     for w in lint(slides):
         print("lint:", w)
     out.pptx.parent.mkdir(parents=True, exist_ok=True)
-    emit(slides, out.pptx)
+    make_deck(slides).save(out.pptx)
     print("wrote", out.pptx)
     return slides
 
@@ -1146,7 +1156,7 @@ def main(argv: list[str] | None = None):
     elif args.command == "pptx":
         write_pptx(talk, outputs(talk))
     elif args.command == "lint":
-        slides, errors = load(talk)
+        slides, errors = load(talk.read_text())
         for m in errors + lint(slides):
             print(m)
     elif args.command == "time":
