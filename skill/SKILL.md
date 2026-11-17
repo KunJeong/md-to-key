@@ -1,0 +1,33 @@
+---
+name: md-to-key
+description: Write, revise, and build talks with md-to-key, which compiles one Markdown file (slide titles, on-slide text, scene diagrams, code panels, and the spoken script as presenter notes) into a Keynote deck in the house style. Use when asked to write or edit a talk or slide deck in md-to-key Markdown, to build, lint, or time one, or to turn an existing deck into one.
+---
+
+# md-to-key
+
+A talk is one Markdown file. [README.md](/Users/kunjeong/Code/1_resources/md-to-key/README.md) documents the source format, the commands, and the files a build writes. Read it before writing scene lines.
+
+The deck is built from the talk file, so edit the talk file and never the generated `.pptx` or `.key`.
+
+## Division of work
+
+The speaker owns the script and the order of ideas. The agent owns scene lines, coordinates, and checking the rendered slides. Style is fixed in `src/md_to_key/talk.py`: never choose a color, font, or font size, and never add a kind or flag to get a look the existing kinds do not give. Ask the speaker instead.
+
+## Slide rules
+
+- One idea per slide, stated as a sentence in the title, with the key phrase in `**bold**`.
+- At most 3 body lines and 25 body words. The script carries the detail.
+- Prefer one diagram over several text boxes. Place shapes freely on the canvas where the explanation needs them, not on a grid or in a vertical stack.
+- To present a diagram in stages, write the next slide with `...` as the first scene line and change only what the speaker talks about next. Mark the current part with `hi` and return earlier parts to `box`.
+- Highlight code with `mark on=ID match="..."`, never with a hand-placed rectangle.
+
+## After every change
+
+1. Run `md-to-key build TALK.md` and fix every `error:` line.
+2. Read each changed slide in `.md-to-key/TALK/png/` beside the talk file and check overlaps, crossing arrows, and text that runs off a box.
+3. Treat each `lint:` line as a defect unless the speaker accepted it.
+4. Run `md-to-key time TALK.md` when the script changes and report slides that move a checkpoint by more than 15 seconds.
+
+The build refuses to overwrite `TALK.key` when the speaker edited it after the last build. Tell the speaker, and ask whether to copy those edits into the talk file or to discard them. Pass `--force` only after the speaker chooses to discard them.
+
+The build also refuses while Keynote has a document named `TALK` or `TALK.key` open. Ask the speaker to close it. Never close or save a Keynote document that the build did not open.
