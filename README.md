@@ -34,15 +34,18 @@ talk.key                    the deck
   talk.pdf
   png/slide-1.png ...       one preview per slide
   key.sha256                digest of talk.key as the build saved it
+  keynote.pptx              Keynote's PowerPoint export of talk.key as the build saved it
+  md.sha256                 digest of talk.md as the build read it
 ```
 
 Obsidian does not list folders whose names start with a dot, so a vault shows only the talk and its deck.
 
-The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. Copy the edits into `talk.md` and build with `--force`, or pass `--force` to discard them. The build also refuses while Keynote has a document named `talk` or `talk.key` open, because the build finds its own document by that name.
+The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. [`md-to-key pull talk.md`](#editing-the-deck-in-keynote) copies moved and resized shapes into `talk.md`, and `--force` discards the edits. The build also refuses while Keynote has a document named `talk` or `talk.key` open, because the build finds its own document by that name.
 
 | Command | Result |
 | --- | --- |
 | `md-to-key pptx talk.md` | only `.md-to-key/talk/talk.pptx`, without Keynote |
+| `md-to-key pull talk.md [--dry-run]` | shapes moved or resized in `talk.key`, written into the scene lines of `talk.md` |
 | `md-to-key lint talk.md` | slides with more than 3 body lines or 25 words, titles that wrap, shapes off the slide, slides without a script |
 | `md-to-key time talk.md [WPM]` | spoken time per slide at 130 words per minute, compared with `<!-- 1m 15s -->` checkpoints |
 | `md-to-key notes-export "Deck.key"` | the presenter notes of an open Keynote document as one Markdown file |
@@ -134,6 +137,29 @@ A `title` property in the front matter adds a cover slide before the first slide
 ```
 
 A Markdown table becomes a Keynote table with one header row, so its cells, rows, and columns can be edited in Keynote. The table goes below the body text at the left margin, and each column is as wide as its widest cell. The header is bold above a black rule, and a gray rule follows every row. The delimiter row sets the alignment of each column. A cell written as `==text==` gets the salmon fill that marks the part being discussed, and `<br>` breaks a line inside a cell.
+
+## Editing the deck in Keynote
+
+`md-to-key pull talk.md` copies the scene objects and code panels moved or resized in `talk.key` into the scene lines of `talk.md`. It prints each line it changes:
+
+```
+slide 3   a1     gap=6 -> gap=26   line 64
+slide 3   split  @1552,907 -> @1511,894   line 70
+slide 7   tb     @87,626 -> @107,626   line 165 (new)
+slide 8   tb     @107,626 -> @87,626   line 179 (new)
+updated talk.md
+```
+
+The build names every shape after its source, such as `md-to-key object k1`, and Keynote keeps these names through editing. pull compares the deck with `keynote.pptx` from the last build and writes each difference in the form the scene line already uses:
+
+- An object placed with `@X,Y` gets new coordinates. A resized object gets `WxH`, so its size no longer follows its text.
+- An object placed with `right-of=`, `left-of=`, `below=`, or `above=` keeps its relation. A move along the relation changes `gap=`, and a move across it sets `cx=` or `cy=`. A move of an object placed with `in=` sets `cx=` or `cy=`.
+- Code panels and inference rules keep the size their text gives them, so pull copies only their position.
+- A change goes into the line that set the value when that line is on the same slide and names only that object. Otherwise it goes into the slide's last line for that object, or into a new line at the end of the slide's scene. Earlier slides keep their layout. A later slide that shares the scene through `...` gets a line too when Keynote still shows the old layout there.
+
+pull lists the edits it cannot copy under `not carried over`. These include edited text and styles, added or deleted shapes and slides, moved titles and body text, hand-edited arrows and marks, transitions, and presenter notes. An arrow or mark that nobody edited follows its boxes in the next build. When the list is empty, pull records `talk.key` as matching `talk.md`, so the next `md-to-key build talk.md` runs without `--force`. Otherwise, copy the listed edits by hand and build with `--force`.
+
+pull refuses when `talk.md` changed after the last build, because it writes into the talk as that build read it. It also refuses while Keynote has `talk.key` open. `--dry-run` prints the edits without writing `talk.md`.
 
 ## Fixed style
 

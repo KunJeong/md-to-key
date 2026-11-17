@@ -3,6 +3,7 @@
     md-to-key build TALK.md        TALK.md -> TALK.key beside it, with the .pptx, .pdf and
                                    PNG previews in .md-to-key/TALK/
     md-to-key pptx TALK.md         stop after writing the .pptx
+    md-to-key pull TALK.md         copy the moves and resizes made in TALK.key into the scene lines
     md-to-key lint TALK.md         report slides that break the house rules
     md-to-key time TALK.md [WPM]   spoken time per slide, against <!-- 1m 15s --> checkpoints
     md-to-key notes-export DOC     print the presenter notes of an open Keynote document as Markdown
@@ -43,6 +44,7 @@ Box sizes default to the text they hold, so text never shrinks to fit.
 from __future__ import annotations
 
 import argparse
+import collections
 import copy
 import dataclasses
 import hashlib
@@ -215,6 +217,8 @@ class Obj:
     h: float | None = None
     flags: set = dataclasses.field(default_factory=set)
     keys: dict = dataclasses.field(default_factory=dict)
+    # talk line that last set each kind of placement token: new, @, size, rel, gap, cx, cy
+    token_lines: dict = dataclasses.field(default_factory=dict)
 
     @property
     def mono(self):
@@ -262,6 +266,7 @@ class Code:
     numbers: bool = False
     w: float | None = None
     h: float | None = None
+    line: int = 0  # talk line of the opening fence
 
 
 @dataclasses.dataclass
@@ -301,7 +306,7 @@ class Slide:
     line: int
     body: list = dataclasses.field(default_factory=list)
     notes: list = dataclasses.field(default_factory=list)
-    scene: list = dataclasses.field(default_factory=list)
+    scene: list = dataclasses.field(default_factory=list)  # (talk line, text) of each scene line
     codes: list = dataclasses.field(default_factory=list)
     tables: list = dataclasses.field(default_factory=list)
     objs: dict = dataclasses.field(default_factory=dict)
@@ -367,9 +372,9 @@ def parse(src: str) -> list[Slide]:
                 j += 1
             block = lines[i + 1:j]
             if m.group(1) == "scene":
-                slides[-1].scene += block
+                slides[-1].scene += [(i + 2 + k, text) for k, text in enumerate(block)]
             else:
-                slides[-1].codes.append(parse_code(m.group(1) or "text", m.group(2) or "{}", block))
+                slides[-1].codes.append(parse_code(m.group(1) or "text", m.group(2) or "{}", block, i + 1))
             i = j
         elif ln.strip().startswith("<!--"):
             if t := CHECKPOINT.search(ln):
@@ -405,8 +410,8 @@ def parse_table(block: list[str]) -> Table:
     return Table(header, aligns, rows)
 
 
-def parse_code(lang: str, attrs: str, block: list[str]) -> Code:
-    c = Code(id="", lang=lang, source="\n".join(block))
+def parse_code(lang: str, attrs: str, block: list[str], line: int) -> Code:
+    c = Code(id="", lang=lang, source="\n".join(block), line=line)
     for tok in TOK.findall(attrs.strip("{}")):
         if tok.startswith("#"):
             c.id = tok[1:]
@@ -424,9 +429,24 @@ def split_ids(tok: str) -> list[str]:
     return [t for t in tok.split(",") if t]
 
 
+SIZE = re.compile(r"\d+(\.\d+)?x\d+(\.\d+)?")
+
+
+def placement_kind(tok: str) -> str | None:
+    """The kind of placement token TOK is, as Obj.token_lines records it, or None for any other token."""
+    if tok.startswith("@"):
+        return "@"
+    if SIZE.fullmatch(tok):
+        return "size"
+    key = tok.split("=", 1)[0] if "=" in tok else None
+    if key in RELATIONS:
+        return "rel"
+    return key if key in ("gap", "cx", "cy") else None
+
+
 def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
-    lines = [l.strip() for l in slide.scene if l.strip() and not l.strip().startswith("//")]
-    if lines and lines[0] == "...":
+    lines = [(no, l.strip()) for no, l in slide.scene if l.strip() and not l.strip().startswith("//")]
+    if lines and lines[0][1] == "...":
         if prev is None:
             errors.append(f"line {slide.line}: '...' on the first slide")
         else:
@@ -434,7 +454,7 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
             slide.edges = copy.deepcopy(prev.edges)
             slide.continues = True
         lines = lines[1:]
-    for ln in lines:
+    for no, ln in lines:
         toks = TOK.findall(ln)
         arrow = next((t for t in toks if t in ("->", "--")), None)
         if arrow:
@@ -456,8 +476,9 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                 slide.edges = [e for e in slide.edges if oid not in (e.src, e.dst)]
             continue
         for oid in split_ids(toks[0]):
-            o = slide.objs.get(oid) or Obj(oid)
-            slide.objs[oid] = o
+            if oid not in slide.objs:
+                slide.objs[oid] = Obj(oid, token_lines={"new": no})
+            o = slide.objs[oid]
             for t in toks[1:]:
                 if t in KINDS:
                     o.kind = t
@@ -467,7 +488,7 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                         o.w = o.h = None
                 elif t.startswith("@"):
                     o.x, o.y = map(float, t[1:].split(","))
-                elif re.fullmatch(r"\d+(\.\d+)?x\d+(\.\d+)?", t):
+                elif SIZE.fullmatch(t):
                     o.w, o.h = map(float, t.split("x"))
                     o.keys.pop("_auto", None)
                 elif t in FLAGS:
@@ -481,6 +502,8 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                         o.x = o.y = None  # relative placement replaces absolute
                 else:
                     errors.append(f"line {slide.line}: unknown token {t!r} in: {ln}")
+                if kind := placement_kind(t):
+                    o.token_lines[kind] = no
 
 
 # ---------------------------------------------------------------- layout
@@ -893,6 +916,14 @@ def add_code(s, c: Code):
     add_text(s, c.x + g["pad"], c.y + g["top"], c.w - g["pad"], len(g["rows"]) * CODE_PITCH, lines, CODE_PT, CODE_PITCH)
 
 
+def named(s, name: str, add, *args, **kwargs):
+    """Call ADD(s, ...) and name every shape it adds after NAME. Keynote keeps these names through edits and export."""
+    before = len(s.shapes)
+    add(s, *args, **kwargs)
+    for shape in list(s.shapes)[before:]:
+        shape.name = f"md-to-key {name}"
+
+
 def make_deck(slides: list[Slide]) -> Presentation:
     prs = Presentation(str(TEMPLATE))
     for sid in list(prs.slides._sldIdLst):
@@ -905,31 +936,28 @@ def make_deck(slides: list[Slide]) -> Presentation:
         for ph in list(s.placeholders):
             ph._element.getparent().remove(ph._element)
         if sl.cover:
-            add_cover(s, sl)
+            named(s, f"slide {n}", add_cover, sl)
         else:
-            add_text(s, MARGIN_X, TITLE_Y, W - 2 * MARGIN_X, 100, [parse_inline(sl.title, "regular", INK)], TITLE_PT,
-                     TITLE_PT * 1.2, track=TITLE_TRACK)
+            named(s, f"slide {n}", add_text, MARGIN_X, TITLE_Y, W - 2 * MARGIN_X, 100,
+                  [parse_inline(sl.title, "regular", INK)], TITLE_PT, TITLE_PT * 1.2, track=TITLE_TRACK)
         if sl.body and not sl.cover:
-            add_text(s, MARGIN_X, BODY_Y, W - 2 * MARGIN_X, len(sl.body) * TEXT_PITCH,
-                     [parse_inline(b, "regular", INK) for b in sl.body], TEXT_PT, TEXT_PITCH)
-        for t in sl.tables:
-            add_table(s, t)
-        for c in sl.codes:
-            add_code(s, c)
+            named(s, "body", add_text, MARGIN_X, BODY_Y, W - 2 * MARGIN_X, len(sl.body) * TEXT_PITCH,
+                  [parse_inline(b, "regular", INK) for b in sl.body], TEXT_PT, TEXT_PITCH)
+        for k, t in enumerate(sl.tables):
+            named(s, f"table {k}", add_table, t)
+        for k, c in enumerate(sl.codes):
+            named(s, f"code {k}", add_code, c)
         marks = [o for o in sl.objs.values() if o.kind == "mark"]
         for e in sl.edges:
             if e.src in sl.objs and e.dst in sl.objs:
-                add_edge(s, sl, e)
-        for o in sl.objs.values():
-            if o.kind != "mark":
-                add_obj(s, o)
-        for o in marks:
-            add_obj(s, o)
+                named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e)
+        for o in [o for o in sl.objs.values() if o.kind != "mark"] + marks:
+            named(s, f"object {o.id}", add_obj, o)
         if sl.section:
-            add_text(s, MARGIN_X, FOOTER_Y, 900, 60, [[Run(sl.section, "bold", GRAY)]], SECTION_PT, 50)
+            named(s, "section", add_text, MARGIN_X, FOOTER_Y, 900, 60, [[Run(sl.section, "bold", GRAY)]], SECTION_PT, 50)
         if not sl.cover:
-            add_text(s, W - 30 - 400, FOOTER_Y + 4, 400, 50,
-                     [[Run(str(n), "bold", GRAY), Run(" / ", "bold", DIM), Run(str(total), "bold", GRAY)]], PAGE_PT, 44, "r")
+            named(s, "page", add_text, W - 30 - 400, FOOTER_Y + 4, 400, 50,
+                  [[Run(str(n), "bold", GRAY), Run(" / ", "bold", DIM), Run(str(total), "bold", GRAY)]], PAGE_PT, 44, "r")
         paragraphs = re.split(r"\n\s*\n", "\n".join(sl.notes).strip())
         notes = "\n".join(" ".join(p.split()) for p in paragraphs if p.strip())
         if notes:
@@ -984,6 +1012,9 @@ class Outputs:
     pdf: pathlib.Path
     png: pathlib.Path
     record: pathlib.Path  # digest of the .key as the last build saved it
+    source_record: pathlib.Path  # digest of the talk as the last build read it
+    baseline: pathlib.Path  # Keynote's PowerPoint export of the .key as the last build saved it
+    edited: pathlib.Path  # Keynote's PowerPoint export of the .key that pull compares with the baseline
 
 
 def outputs(src: pathlib.Path) -> Outputs:
@@ -991,7 +1022,8 @@ def outputs(src: pathlib.Path) -> Outputs:
     src = src.resolve()  # Keynote resolves relative paths against its own working directory
     work = src.parent / ".md-to-key" / src.stem
     return Outputs(key=src.with_suffix(".key"), pptx=work / f"{src.stem}.pptx", pdf=work / f"{src.stem}.pdf",
-                   png=work / "png", record=work / "key.sha256")
+                   png=work / "png", record=work / "key.sha256", source_record=work / "md.sha256",
+                   baseline=work / "keynote.pptx", edited=work / "edited.pptx")
 
 
 def digest(path: pathlib.Path) -> str:
@@ -1021,7 +1053,7 @@ def check_closed(key: pathlib.Path, command: str):
     # md-to-key finds the documents it opens by name, so another document with the same name must not be open.
     clash = sorted(set(keynote_documents()) & {key.stem, key.name})
     if clash:
-        sys.exit(f"Keynote has {clash[0]} open. Close it and {command} again.")
+        sys.exit(f"Keynote has {clash[0]} open. Save and close it, then {command} again.")
 
 
 def check_overwrite(out: Outputs, *, force: bool):
@@ -1032,7 +1064,8 @@ def check_overwrite(out: Outputs, *, force: bool):
     if not out.record.exists():
         sys.exit(f"{out.key} was not saved by md-to-key. Pass --force to overwrite it.")
     if out.record.read_text().strip() != digest(out.key):
-        sys.exit(f"{out.key} changed after the last build. Copy the edits into {out.key.with_suffix('.md').name}, "
+        talk = out.key.with_suffix(".md").name
+        sys.exit(f"{out.key} changed after the last build. Run md-to-key pull {talk} to copy the edits into {talk}, "
                  "or pass --force to overwrite them.")
 
 
@@ -1043,16 +1076,17 @@ def open_in_keynote(path: pathlib.Path, name: str):
         if name in keynote_documents():
             return
         time.sleep(1)
-    sys.exit(f"Keynote did not open {path}. Check Keynote for an import error.")
+    sys.exit(f"Keynote did not open {path}. Check Keynote for an error message.")
 
 
 def save_with_keynote(out: Outputs, slides: list[Slide]):
-    """Import out.pptx into Keynote, set Magic Move, and save the deck, the PDF, and the PNG previews."""
+    """Import out.pptx into Keynote, set Magic Move, and save the deck, the PDF, the baseline export, and the PNG
+    previews."""
     stem = out.pptx.stem
     open_in_keynote(out.pptx, stem)
     magic = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
     finish = subprocess.run(["osascript", str(HERE / "keynote" / "finish.applescript"), stem, str(out.key), str(out.pdf),
-                             magic], timeout=180, capture_output=True, text=True)
+                             magic, str(out.baseline)], timeout=180, capture_output=True, text=True)
     if finish.returncode != 0:
         sys.exit(f"Keynote could not save {out.key}: {finish.stderr.strip()}")
     out.record.write_text(digest(out.key) + "\n")
@@ -1090,8 +1124,10 @@ def write_pptx(src: pathlib.Path, out: Outputs) -> list[Slide]:
 def build(src: pathlib.Path, *, force: bool):
     out = outputs(src)
     check_overwrite(out, force=force)
+    source = digest(src)
     slides = write_pptx(src, out)
     save_with_keynote(out, slides)
+    out.source_record.write_text(source + "\n")
     print("wrote", out.key)
     print("wrote", out.pdf)
     print("previews in", out.png)
@@ -1124,6 +1160,411 @@ def notes_import(doc: str, path: pathlib.Path):
     print(f"updated notes of {len(sections) // 2} slides in {doc}")
 
 
+# ---------------------------------------------------------------- pull
+# pull compares two PowerPoint exports that Keynote writes: the baseline, which the last build saved, and an export
+# of the deck as the speaker left it. Both come from Keynote, so the changes Keynote makes on import cancel out.
+# make_deck names every shape, and a shape's name identifies its source in both exports.
+
+TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores positions with rounding noise.
+SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
+RESIZE_SETTINGS = {"xfrm", "spAutoFit", "noAutofit", "normAutofit"}  # Keynote rewrites these when it resizes a shape
+
+Box = tuple[float, float, float, float]  # x, y, width, height in points
+
+
+@dataclasses.dataclass
+class Pulled:
+    """The talk with the moves and resizes from Keynote written into it, and what pull reports."""
+
+    text: str
+    edits: list[str]  # one line per scene line pull changed or added
+    leftovers: list[str]  # one line per change pull cannot copy into the talk
+
+
+def shape_box(shape) -> Box:
+    return tuple((v or 0) / 12700 for v in (shape.left, shape.top, shape.width, shape.height))
+
+
+def shapes_by_name(slide) -> dict[tuple[str, int], object]:
+    """Shapes of SLIDE keyed by name and by their position among the shapes with that name."""
+    count: collections.Counter = collections.Counter()
+    shapes = {}
+    for shape in slide.shapes:
+        shapes[shape.name, count[shape.name]] = shape
+        count[shape.name] += 1
+    return shapes
+
+
+def without_geometry(element) -> str:
+    """The XML of ELEMENT without positions, sizes, and the text settings Keynote rewrites when it resizes a shape."""
+    el = etree.fromstring(etree.tostring(element))
+    for child in [c for c in el.iter() if isinstance(c.tag, str) and etree.QName(c).localname in RESIZE_SETTINGS]:
+        child.getparent().remove(child)
+    for child in el.iter():
+        name = etree.QName(child).localname if isinstance(child.tag, str) else ""
+        if name == "bodyPr":
+            child.attrib.pop("wrap", None)
+        elif name == "cNvPr":
+            child.attrib.pop("id", None)  # Keynote numbers shapes again on every export
+    return etree.tostring(el).decode()
+
+
+def slide_settings(slide) -> str:
+    """The XML of SLIDE without its shapes, which holds its background, transition, builds, and skipping."""
+    el = etree.fromstring(etree.tostring(slide._element))
+    for tree in list(el.iter(qn("p:spTree"))):
+        tree.getparent().remove(tree)
+    return etree.tostring(el).decode()
+
+
+def notes_text(slide) -> str:
+    frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+    return frame.text if frame is not None else ""
+
+
+def match_slides(edited, count: int, leftovers: list[str]) -> dict[int, object]:
+    """Slides of EDITED by the index of the talk slide whose title they hold. Slides that match none, copies of a
+    slide, and slides missing from EDITED go to LEFTOVERS."""
+    matched = {}
+    for k, s in enumerate(edited.slides, 1):
+        n = next((int(m.group(1)) for shape in s.shapes if (m := SLIDE_NAME.match(shape.name))), 0)
+        if not 1 <= n <= count:
+            leftovers.append(f"Keynote slide {k}  added, which the talk does not have")
+        elif n - 1 in matched:
+            leftovers.append(f"Keynote slide {k}  copy of slide {n}, which the talk does not have")
+        else:
+            matched[n - 1] = s
+    leftovers += [f"slide {n + 1}  deleted" for n in range(count) if n not in matched]
+    if list(matched) != sorted(matched):
+        leftovers.append("slides  reordered")
+    return matched
+
+
+def placement_order(sl: Slide) -> list[Obj]:
+    """Objects of SL, each after the object it is placed relative to."""
+    order: dict[str, Obj] = {}
+
+    def visit(o: Obj):
+        if o.id in order:
+            return
+        ref = sl.objs.get(next((o.keys[k] for k in RELATIONS + ("on",) if k in o.keys), ""))
+        if ref is not None and ref is not o:
+            visit(ref)
+        order[o.id] = o
+
+    for o in sl.objs.values():
+        visit(o)
+    return list(order.values())
+
+
+fmt_pt = lambda v: str(round(v))
+
+
+def current_token(o: Obj, kind: str) -> str:
+    """The placement token of KIND that describes where layout put O."""
+    return {"@": f"@{fmt_pt(o.x)},{fmt_pt(o.y)}", "size": f"{fmt_pt(o.w)}x{fmt_pt(o.h)}",
+            "gap": f"gap={fmt_pt(float(o.keys.get('gap', 40)))}", "cx": f"cx={fmt_pt(o.cx)}",
+            "cy": f"cy={fmt_pt(o.cy)}"}[kind]
+
+
+def placement_tokens(o: Obj, ref: Obj | None, box: Box, *, size: bool) -> dict[str, str]:
+    """Scene tokens by kind that place O at BOX and keep its relation to REF. SIZE says whether to write the size."""
+    x, y, w, h = box
+    rel = next((k for k in RELATIONS if k in o.keys), None)
+    tokens = {}
+    if abs(x - o.x) > TOLERANCE:
+        if "cx" in o.keys or rel in ("below", "above", "in"):
+            tokens["cx"] = f"cx={fmt_pt(x + w / 2)}"
+        elif rel == "right-of":
+            tokens["gap"] = f"gap={fmt_pt(x - ref.x - ref.w)}"
+        elif rel == "left-of":
+            tokens["gap"] = f"gap={fmt_pt(ref.x - x - w)}"
+        else:
+            tokens["@"] = f"@{fmt_pt(x)},{fmt_pt(y)}"
+    if abs(y - o.y) > TOLERANCE:
+        if "cy" in o.keys or rel in ("right-of", "left-of", "in"):
+            tokens["cy"] = f"cy={fmt_pt(y + h / 2)}"
+        elif rel == "below":
+            tokens["gap"] = f"gap={fmt_pt(y - ref.y - ref.h)}"
+        elif rel == "above":
+            tokens["gap"] = f"gap={fmt_pt(ref.y - y - h)}"
+        else:
+            tokens["@"] = f"@{fmt_pt(x)},{fmt_pt(y)}"
+    if size:
+        tokens["size"] = f"{fmt_pt(w)}x{fmt_pt(h)}"
+    return tokens
+
+
+def set_tokens(line: str, tokens: dict[str, str], start: int = 0) -> str:
+    """LINE with its placement token of each kind in TOKENS replaced, or added at the end when LINE has none.
+    Tokens before the START-th are left alone."""
+    for kind, tok in tokens.items():
+        found = next((m for k, m in enumerate(TOK.finditer(line)) if k >= start and placement_kind(m.group()) == kind),
+                     None)
+        line = line[:found.start()] + tok + line[found.end():] if found else f"{line.rstrip()} {tok}"
+    return line
+
+
+def declares_only(line: str, oid: str) -> bool:
+    """Whether LINE is a scene line that creates or updates the object OID and no other object."""
+    toks = TOK.findall(line)
+    return bool(toks) and split_ids(toks[0]) == [oid] and not any(t in ("->", "--") for t in toks)
+
+
+def write_tokens(lines: list[str], sl: Slide, o: Obj, tokens: dict[str, str]) -> list[tuple[int, bool, list[str]]]:
+    """Write TOKENS for O into LINES, the lines of the talk, and return (talk line, whether it is new, token kinds)
+    for each line written.
+
+    A token goes into the line that last set its kind of token, or else into the line that placed O, when that line
+    is in the scene of SL and declares only O. Otherwise it goes into a later line of the scene of SL that declares
+    only O, or into a new line at the end of that scene. The change therefore starts on SL, and slides before SL keep
+    their layout."""
+    own = [no for no, _ in sl.scene if declares_only(lines[no - 1], o.id)]
+    placed = max(o.token_lines.get("@", 0), o.token_lines.get("rel", 0)) or o.token_lines["new"]
+    in_place: dict[int, dict[str, str]] = collections.defaultdict(dict)
+    added = {}
+    for kind, tok in tokens.items():
+        home = o.token_lines.get(kind, placed)
+        target = home if home in own else own[-1] if own and own[-1] > home else None
+        if target:
+            in_place[target][kind] = tok
+        else:
+            added[kind] = tok
+    written = []
+    for no, toks in in_place.items():
+        lines[no - 1] = set_tokens(lines[no - 1], toks, start=1)
+        written.append((no, False, list(toks)))
+    if added:
+        last = max(no for no, text in sl.scene if text.strip())
+        lines.insert(last, f"{o.id} {' '.join(added.values())}")
+        written.append((last + 1, True, list(added)))
+    return written
+
+
+def set_fence_position(line: str, x: float, y: float) -> str:
+    """The opening fence LINE of a code panel with the panel placed at X, Y."""
+    m = FENCE.match(line)
+    position = f"@{fmt_pt(x)},{fmt_pt(y)}"
+    if not m.group(2):
+        return f"{line.rstrip()} {{{position}}}"
+    start, end = m.span(2)
+    return line[:start] + "{" + set_tokens(m.group(2)[1:-1], {"@": position}).strip() + "}" + line[end:]
+
+
+def describe(key: tuple[str, int], sl: Slide) -> str:
+    """The shape named by KEY on SL, in the words pull reports."""
+    name = key[0]
+    if not name.startswith("md-to-key "):
+        return f"shape {name!r}"
+    role, _, arg = name.removeprefix("md-to-key ").partition(" ")
+    if role == "slide":
+        return "title"
+    if role == "arrow":
+        return "arrow " + " -> ".join(arg.split())
+    if role == "code":
+        return f"code panel {sl.codes[int(arg)].id or int(arg) + 1}"
+    if role == "table":
+        return f"table {int(arg) + 1}"
+    return {"object": arg, "body": "body text", "section": "section label", "page": "page number"}[role]
+
+
+def unmatched_reason(key: tuple[str, int], sl: Slide) -> str:
+    """Why a shape whose position or size differs from the build of the edited talk stays different."""
+    role, _, arg = key[0].removeprefix("md-to-key ").partition(" ")
+    if role == "arrow":
+        return "was edited. Arrows follow their boxes."
+    if role == "object" and "on" in sl.objs[arg].keys:
+        return "was edited. Marks follow the text they mark."
+    if role == "object" and sl.objs[arg].kind == "infer":
+        return "changed size. An inference rule takes its size from its text and its WxH."
+    if role == "code":
+        return "changed size. A code panel takes its size from its code."
+    if role == "object":
+        return "moved, and pull could not write the move into a scene line."
+    return "moved. The house style places it."
+
+
+def boxes(prs) -> list[dict[tuple[str, int], Box]]:
+    """The box of every shape of every slide of PRS, keyed as shapes_by_name keys them."""
+    return [{k: shape_box(v) for k, v in shapes_by_name(s).items()} for s in prs.slides]
+
+
+def moved(offset: Box, dims: int = 4) -> bool:
+    return any(abs(v) > TOLERANCE for v in offset[:dims])
+
+
+@dataclasses.dataclass
+class SlidePair:
+    """One talk slide in Keynote's export of the deck as the last build saved it and as the speaker left it."""
+
+    built: object
+    found: object
+    emitted0: dict  # box of each shape that make_deck gives the slide of the talk as the last build read it
+
+    def __post_init__(self):
+        self.built_shapes = shapes_by_name(self.built)
+        self.found_shapes = shapes_by_name(self.found)
+
+    def offset(self, key, emitted: dict) -> Box | None:
+        """How far the speaker's shape KEY is from where Keynote would show it after a build in which make_deck gives
+        the slide's shapes the boxes in EMITTED, or None when one of the decks lacks the shape."""
+        if not all(key in d for d in (self.built_shapes, self.found_shapes, emitted, self.emitted0)):
+            return None
+        built, found = shape_box(self.built_shapes[key]), shape_box(self.found_shapes[key])
+        return tuple(f - (b + e - e0) for f, b, e, e0 in zip(found, built, emitted[key], self.emitted0[key]))
+
+    def restyled(self, key) -> bool:
+        """Whether the speaker changed shape KEY beyond its position and size."""
+        return without_geometry(self.found_shapes[key]._element) != without_geometry(self.built_shapes[key]._element)
+
+
+def writable_dims(item: Code | Obj) -> int:
+    """How many of x, y, width, and height pull writes for ITEM. Code panels and inference rules take their size from
+    their text."""
+    return 2 if isinstance(item, Code) or item.kind == "infer" else 4
+
+
+def next_move(slides: list[Slide], pairs: dict[int, SlidePair], emitted: list[dict], attempts) -> tuple | None:
+    """The first code panel or scene object, in slide order and then placement order, whose Keynote box differs from
+    where a build of SLIDES would put it, with its slide index, shape name, and offset. The offset of a size that
+    pull does not write is zero. ATTEMPTS counts the earlier edits of each shape, and pull gives up on a shape after
+    three."""
+    for n, pair in sorted(pairs.items()):
+        sl = slides[n]
+        items = [(f"code {k}", c) for k, c in enumerate(sl.codes)]
+        items += [(f"object {o.id}", o) for o in placement_order(sl) if "on" not in o.keys]
+        for name, item in items:
+            key = (f"md-to-key {name}", 0)
+            d = pair.offset(key, emitted[n])
+            if d is None or attempts[n, name] >= 3:
+                continue
+            # Keynote resizes a text box to fit edited text, and the talk still has the old text.
+            dims = 2 if pair.restyled(key) else writable_dims(item)
+            d = d[:dims] + (0, 0)[:4 - dims]
+            if moved(d):
+                return n, name, item, d
+    return None
+
+
+def write_move(lines: list[str], sl: Slide, n: int, item: Code | Obj, offset: Box) -> list[str]:
+    """Write into LINES the scene tokens that move ITEM of SL, slide index N, by OFFSET, and return the report lines."""
+    dx, dy, dw, dh = offset
+    if isinstance(item, Code):
+        x, y = item.x + dx, item.y + dy
+        lines[item.line - 1] = set_fence_position(lines[item.line - 1], x, y)
+        label = item.id or f"code {sl.codes.index(item) + 1}"
+        return [f"slide {n + 1:<3} {label:<6} @{fmt_pt(item.x)},{fmt_pt(item.y)} -> @{fmt_pt(x)},{fmt_pt(y)}"
+                f"   line {item.line}"]
+    o = item
+    ref = sl.objs.get(next((o.keys[k] for k in RELATIONS if k in o.keys), ""))
+    resized = moved((0, 0, dw, dh))
+    tokens = placement_tokens(o, ref, (o.x + dx, o.y + dy, o.w + dw, o.h + dh), size=resized)
+    report = []
+    for no, new, kinds in write_tokens(lines, sl, o, tokens):
+        before = " ".join(current_token(o, k) for k in kinds)
+        after = " ".join(tokens[k] for k in kinds)
+        report.append(f"slide {n + 1:<3} {o.id:<6} {before} -> {after}   line {no}{' (new)' if new else ''}")
+    return report
+
+
+def follows_its_box(key: tuple[str, int], sl: Slide) -> bool:
+    """Whether the next build places shape KEY of SL from the boxes it connects or marks."""
+    role, _, arg = key[0].removeprefix("md-to-key ").partition(" ")
+    return role == "arrow" or (role == "object" and "on" in sl.objs[arg].keys)
+
+
+def slide_leftovers(n: int, sl: Slide, pair: SlidePair, emitted: dict) -> list[str]:
+    """Changes to slide index N in Keynote that a build of SL would not make, where make_deck gives the slide's shapes
+    the boxes in EMITTED."""
+    built, found = pair.built_shapes, pair.found_shapes
+    out = []
+    for key in list(built) + [k for k in found if k not in built]:
+        what = describe(key, sl)
+        if key not in found:
+            out.append(f"{what} deleted")
+        elif key not in built:
+            out.append(f"{what} added, which the talk does not have")
+        elif without_geometry(found[key]._element) != without_geometry(built[key]._element):
+            out.append(f"{what} changed beyond its position and size")
+        elif (d := pair.offset(key, emitted)) and moved(d):
+            untouched = not moved(tuple(f - b for f, b in zip(shape_box(found[key]), shape_box(built[key]))))
+            if not (untouched and follows_its_box(key, sl)):
+                out.append(f"{what} {unmatched_reason(key, sl)}")
+    if slide_settings(pair.found) != slide_settings(pair.built):
+        out.append("transition, builds, background, or skipping changed")
+    if notes_text(pair.found) != notes_text(pair.built):
+        out.append("presenter notes changed")
+    return [f"slide {n + 1}  {m}" for m in dict.fromkeys(out)]  # the pieces of one object report the same change
+
+
+def pull_edits(text: str, baseline, edited) -> Pulled:
+    """Write the moves and resizes that EDITED shows against BASELINE into TEXT, the talk that BASELINE was built
+    from. BASELINE and EDITED are Keynote's PowerPoint exports of the deck before and after the speaker's edits."""
+    slides, _ = load(text)
+    leftovers: list[str] = []
+    emitted0 = boxes(make_deck(slides))
+    pairs = {n: SlidePair(baseline.slides[n], s, emitted0[n])
+             for n, s in match_slides(edited, len(slides), leftovers).items()}
+    lines = text.split("\n")
+    edits = []
+    attempts: collections.Counter = collections.Counter()
+    while True:
+        emitted = boxes(make_deck(slides))
+        move = next_move(slides, pairs, emitted, attempts)
+        if move is None:
+            break
+        n, name, item, offset = move
+        attempts[n, name] += 1
+        edits += write_move(lines, slides[n], n, item, offset)
+        slides, errors = load("\n".join(lines))
+        if errors:
+            raise RuntimeError(f"pull wrote a talk that does not build: {errors[0]}")
+    for n, pair in sorted(pairs.items()):
+        leftovers += slide_leftovers(n, slides[n], pair, emitted[n])
+    return Pulled("\n".join(lines), edits, leftovers)
+
+
+def pull(src: pathlib.Path, *, dry_run: bool):
+    """Copy the moves and resizes made in the deck after the last build into the scene lines of the talk."""
+    out = outputs(src)
+    talk, deck = src.name, out.key.name
+    if not out.key.exists():
+        sys.exit(f"{out.key} does not exist. Build it with md-to-key build {talk}.")
+    if not (out.record.exists() and out.source_record.exists() and out.baseline.exists()):
+        sys.exit(f"The last build of {talk} kept no export of {deck}, so pull cannot tell what changed. "
+                 f"md-to-key build --force {talk} keeps one, but it discards the edits in {deck}.")
+    if out.source_record.read_text().strip() != digest(src):
+        sys.exit(f"{talk} changed after the last build. Undo those changes and pull again, because pull writes into "
+                 f"{talk} as that build read it.")
+    if out.record.read_text().strip() == digest(out.key):
+        print(f"{deck} has no edits after the last build.")
+        return
+    check_closed(out.key, "pull")
+    open_in_keynote(out.key, deck)
+    export = subprocess.run(["osascript", str(HERE / "keynote" / "export.applescript"), deck, str(out.edited)],
+                            timeout=180, capture_output=True, text=True)
+    if export.returncode != 0:
+        sys.exit(f"Keynote could not export {out.key}: {export.stderr.strip()}")
+    result = pull_edits(src.read_text(), Presentation(str(out.baseline)), Presentation(str(out.edited)))
+    for line in result.edits:
+        print(line)
+    if result.leftovers:
+        print("not carried over:")
+        for line in result.leftovers:
+            print("  " + line)
+    if dry_run:
+        print(f"dry run: {talk} unchanged")
+        return
+    if result.edits:
+        src.write_text(result.text)
+        print(f"updated {talk}")
+    if result.leftovers:
+        print(f"Copy the changes above into {talk} by hand, or build with --force to discard them.")
+    else:
+        out.record.write_text(digest(out.key) + "\n")  # lets the next build replace the deck without --force
+        print(f"Build the deck again with md-to-key build {talk}.")
+
+
 # ---------------------------------------------------------------- command line
 
 
@@ -1134,9 +1575,11 @@ def main(argv: list[str] | None = None):
                                                   "in .md-to-key/TALK/")
     build_cmd.add_argument("--force", action="store_true", help="overwrite TALK.key even if it changed after the last build")
     pptx_cmd = commands.add_parser("pptx", help="write only .md-to-key/TALK/TALK.pptx, without Keynote")
+    pull_cmd = commands.add_parser("pull", help="copy the moves and resizes made in TALK.key into the scene lines")
+    pull_cmd.add_argument("--dry-run", action="store_true", help="list the edits without writing TALK.md")
     lint_cmd = commands.add_parser("lint", help="report slides that break the house rules")
     time_cmd = commands.add_parser("time", help="spoken time per slide, against <!-- 1m 15s --> checkpoints")
-    for cmd in (build_cmd, pptx_cmd, lint_cmd, time_cmd):
+    for cmd in (build_cmd, pptx_cmd, pull_cmd, lint_cmd, time_cmd):
         cmd.add_argument("talk", type=pathlib.Path, metavar="TALK.md")
     time_cmd.add_argument("wpm", type=float, nargs="?", default=130, metavar="WPM", help="words per minute, 130 by default")
     export_cmd = commands.add_parser("notes-export", help="print the presenter notes of an open Keynote document as Markdown")
@@ -1155,6 +1598,8 @@ def main(argv: list[str] | None = None):
         build(talk, force=args.force)
     elif args.command == "pptx":
         write_pptx(talk, outputs(talk))
+    elif args.command == "pull":
+        pull(talk, dry_run=args.dry_run)
     elif args.command == "lint":
         slides, errors = load(talk.read_text())
         for m in errors + lint(slides):

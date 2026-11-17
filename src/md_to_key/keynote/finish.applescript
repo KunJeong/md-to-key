@@ -1,9 +1,10 @@
--- usage: osascript finish.applescript DOCNAME OUT.key OUT.pdf "i,j" : on the open document DOCNAME, set Magic Move on listed slides, make the first row of every table its header row, save, export, close
+-- usage: osascript finish.applescript DOCNAME OUT.key OUT.pdf "i,j" OUT.pptx : on the open document DOCNAME, set Magic Move on listed slides, make the first row of every table its header row, save, export as PDF and as PowerPoint, close
 -- The document is closed even when saving fails, so that the next build does not find it open.
 on run argv
 	set docName to item 1 of argv
 	set outKey to POSIX file (item 2 of argv)
 	set outPdf to POSIX file (item 3 of argv)
+	set outPptx to POSIX file (item 5 of argv)
 	set mm to {}
 	if item 4 of argv is not "" then
 		set AppleScript's text item delimiters to ","
@@ -24,6 +25,7 @@ on run argv
 			end repeat
 			save d in outKey
 			export d to outPdf as PDF
+			export d to outPptx as Microsoft PowerPoint
 		on error msg
 			close d saving no
 			error msg

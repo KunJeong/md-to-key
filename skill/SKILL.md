@@ -28,6 +28,6 @@ The speaker owns the script and the order of ideas. The agent owns scene lines, 
 3. Treat each `lint:` line as a defect unless the speaker accepted it.
 4. Run `md-to-key time TALK.md` when the script changes and report slides that move a checkpoint by more than 15 seconds.
 
-The build refuses to overwrite `TALK.key` when the speaker edited it after the last build. Tell the speaker, and ask whether to copy those edits into the talk file or to discard them. Pass `--force` only after the speaker chooses to discard them.
+The build refuses to overwrite `TALK.key` when the speaker edited it after the last build. Tell the speaker, and ask whether to copy those edits into the talk file or to discard them. To copy them, run `md-to-key pull TALK.md`, which writes moved and resized shapes into the scene lines. Show the speaker each edit that pull lists under `not carried over`, and copy the ones the speaker keeps into the talk file by hand. Pass `--force` only after every listed edit is copied or the speaker chose to discard it.
 
-The build also refuses while Keynote has a document named `TALK` or `TALK.key` open. Ask the speaker to close it. Never close or save a Keynote document that the build did not open.
+The build and pull also refuse while Keynote has a document named `TALK` or `TALK.key` open. Ask the speaker to close it. Never close or save a Keynote document that the build did not open.
