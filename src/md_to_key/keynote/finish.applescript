@@ -1,4 +1,4 @@
--- usage: osascript finish.applescript DOCNAME OUT.key OUT.pdf "i,j" : on the open document DOCNAME, set Magic Move on listed slides, save, export, close
+-- usage: osascript finish.applescript DOCNAME OUT.key OUT.pdf "i,j" : on the open document DOCNAME, set Magic Move on listed slides, make the first row of every table its header row, save, export, close
 -- The document is closed even when saving fails, so that the next build does not find it open.
 on run argv
 	set docName to item 1 of argv
@@ -15,6 +15,12 @@ on run argv
 		try
 			repeat with i in mm
 				set transition properties of slide (i as integer) of d to {transition effect:magic move, transition duration:1.0}
+			end repeat
+			-- Keynote imports the header row of a PowerPoint table as an ordinary row.
+			repeat with s in slides of d
+				repeat with t in tables of s
+					set header row count of t to 1
+				end repeat
 			end repeat
 			save d in outKey
 			export d to outPdf as PDF

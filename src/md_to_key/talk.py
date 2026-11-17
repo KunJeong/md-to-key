@@ -85,6 +85,7 @@ STROKE, ARROW_STROKE, GAP, RADIUS = 4, 6, 12, 16
 RULE_STROKE = 3  # inference bars and table rules
 PAD_X, PAD_Y = 30, 6
 CELL_PAD_X, CELL_PAD_Y = 30, 13
+CELL_SLACK = 4  # Keynote wraps cell text that fills its column exactly
 INFER_GAP = 24  # extra space around an inference bar
 TITLE_Y, BODY_Y, FOOTER_Y = 79, 246, 999
 BLOCK_GAP = 40  # between the body text and the tables below it
@@ -572,7 +573,7 @@ def layout_table(t: Table, y: float):
         return [parse_inline(part, face, INK) for part in re.split(r"<br\s*/?>", text)]
 
     t.cells = [[split(c, "bold" if r == 0 else "regular") for c in row] for r, row in enumerate(rows)]
-    t.widths = [max(runs_width(line, TEXT_PT) for cell in column for line in cell) + 2 * CELL_PAD_X
+    t.widths = [max(runs_width(line, TEXT_PT) for cell in column for line in cell) + 2 * CELL_PAD_X + CELL_SLACK
                 for column in zip(*t.cells)]
     t.heights = [max(len(cell) for cell in row) * TEXT_PITCH + 2 * CELL_PAD_Y for row in t.cells]
     t.x, t.y = MARGIN_X, y
@@ -678,6 +679,7 @@ def shared_bend(slide: Slide, e: Edge, axis: str):
 # ---------------------------------------------------------------- pptx output
 
 P = lambda v: Emu(int(round(v * 12700)))
+NO_TABLE_STYLE = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # PowerPoint's "No Style, No Grid"
 
 
 def set_alpha(spPr, alpha):
@@ -798,24 +800,50 @@ def add_edge(s, slide: Slide, e: Edge):
     add_path(s, route(slide, e), color, ARROW_STROKE, head=e.head, dots="dots" in e.style)
 
 
+def add_cell_border(tcPr, side: str, color: str | None):
+    """Border SIDE of a table cell, one of L, R, T and B, or no border when COLOR is None."""
+    ln = etree.SubElement(tcPr, qn(f"a:ln{side}"))
+    if color is None:
+        etree.SubElement(ln, qn("a:noFill"))
+        return
+    ln.set("w", str(int(RULE_STROKE * 12700)))
+    etree.SubElement(etree.SubElement(ln, qn("a:solidFill")), qn("a:srgbClr")).set("val", color)
+
+
 def add_table(s, t: Table):
-    """Cells without borders, a black rule under the header, and a gray rule under every other row."""
-    y = t.y
-    for r, (row, h) in enumerate(zip(t.cells, t.heights)):
-        x = t.x
-        for c, (cell, w, align) in enumerate(zip(row, t.widths, t.aligns)):
+    """A table with a black rule under the header, a gray rule under every other row, and no other borders."""
+    table = s.shapes.add_table(len(t.cells), len(t.widths), P(t.x), P(t.y), P(t.w), P(t.h)).table
+    table._tbl.tblPr.set("bandRow", "0")
+    table._tbl.tblPr.find(qn("a:tableStyleId")).text = NO_TABLE_STYLE
+    for column, w in zip(table.columns, t.widths):
+        column.width = P(w)
+    for row, h in zip(table.rows, t.heights):
+        row.height = P(h)
+    rule_below = lambda r: INK if r == 0 else RULE
+    for r, row in enumerate(t.cells):
+        for c, (lines, align) in enumerate(zip(row, t.aligns)):
+            cell = table.cell(r, c)
+            write_runs(cell.text_frame, lines, TEXT_PT, TEXT_PITCH, align)
+            # Keynote insets cell text by the smallest of the four cell margins on every side.
+            # The wider side padding is therefore a first-line indent and a right indent, which Keynote keeps
+            # while it drops a left indent. Each line of a cell is its own paragraph.
+            for p in cell.text_frame.paragraphs:
+                pPr = p._p.get_or_add_pPr()
+                pPr.set("indent", str(P(CELL_PAD_X - CELL_PAD_Y)))
+                pPr.set("marR", str(P(CELL_PAD_X - CELL_PAD_Y)))
+            cell.margin_left = cell.margin_right = cell.margin_top = cell.margin_bottom = P(CELL_PAD_Y)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            tcPr = cell._tc.get_or_add_tcPr()
+            add_cell_border(tcPr, "L", None)
+            add_cell_border(tcPr, "R", None)
+            add_cell_border(tcPr, "T", rule_below(r - 1) if r > 0 else None)
+            add_cell_border(tcPr, "B", rule_below(r))
             if (r, c) in t.highlights:
-                fill = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, P(x), P(y), P(w), P(h))
-                fill.fill.solid()
-                fill.fill.fore_color.rgb = RGBColor.from_string(SALMON)
-                set_alpha(fill.fill._xPr, SALMON_ALPHA)
-                fill.line.fill.background()
-                fill.shadow.inherit = False
-            add_text(s, x + CELL_PAD_X, y + CELL_PAD_Y, w - 2 * CELL_PAD_X, h - 2 * CELL_PAD_Y, cell, TEXT_PT, TEXT_PITCH,
-                     align, anchor=MSO_ANCHOR.MIDDLE)
-            x += w
-        y += h
-        add_path(s, [(t.x, y), (t.x + t.w, y)], INK if r == 0 else RULE, RULE_STROKE)
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor.from_string(SALMON)
+                set_alpha(tcPr, SALMON_ALPHA)
+            else:
+                cell.fill.background()
 
 
 def cover_lines(title: str) -> list[list[Run]]:

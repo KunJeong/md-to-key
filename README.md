@@ -133,7 +133,7 @@ A `title` property in the front matter adds a cover slide before the first slide
 | ==SpecTrum (this work)== | ==27== |
 ```
 
-A table goes below the body text at the left margin, and each column is as wide as its widest cell. The header is bold above a black rule, and a gray rule follows every row. The delimiter row sets the alignment of each column. A cell written as `==text==` gets the salmon fill that marks the part being discussed, and `<br>` breaks a line inside a cell.
+A Markdown table becomes a Keynote table with one header row, so its cells, rows, and columns can be edited in Keynote. The table goes below the body text at the left margin, and each column is as wide as its widest cell. The header is bold above a black rule, and a gray rule follows every row. The delimiter row sets the alignment of each column. A cell written as `==text==` gets the salmon fill that marks the part being discussed, and `<br>` breaks a line inside a cell.
 
 ## Fixed style
 
