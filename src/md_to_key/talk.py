@@ -18,6 +18,8 @@ Source format, one file for the whole talk:
     ## Section                    footer label for the slides that follow
     ## Section {.divider}         the same, with a slide that shows the section's name and holds
                                   the content up to the next heading
+    ## Section {.unnumbered}      footer label for slides after the talk that have no page number
+                                  and stay out of the slide count
     ### **Keyword** rest of title one slide; **bold** marks the keyword
     > - body text                 Markdown paragraphs and lists in the body placeholder; on the
                                   cover and on a divider, lines below the title
@@ -398,6 +400,7 @@ class Slide:
     checkpoint: int | None = None  # planned elapsed seconds at the end of this slide
     cover: bool = False  # the title slide made from the front matter
     divider: bool = False  # the slide of a section heading marked {.divider}
+    unnumbered: bool = False  # a slide of a {.unnumbered} section, without a page number and out of the slide count
 
     @property
     def centered(self) -> bool:
@@ -433,23 +436,44 @@ def parse_front_matter(lines: list[str]) -> tuple[dict[str, str], int]:
     return props, end + 1
 
 
-def parse_section(heading: str, line: int, errors: list[str]) -> tuple[str, bool]:
-    """The name of the section whose heading text is HEADING, and whether the heading asks for a divider slide with
-    {.divider}. ERRORS gets the attributes that sections do not have."""
-    m = SECTION_ATTRIBUTES.search(heading)
-    if not m:
-        return heading.strip(), False
-    attributes = m.group(1).split()
-    errors += [f"line {line}: a section heading takes {{.divider}} and no other attribute, so {a!r} is unknown"
-               for a in attributes if a != ".divider"]
-    return heading[:m.start()].strip(), ".divider" in attributes
+@dataclasses.dataclass(frozen=True)
+class SectionHeading:
+    """A `## ` line of the talk."""
+
+    name: str
+    line: int
+    divider: bool  # marked {.divider}, so the section starts with a slide that shows the section's name
+    unnumbered: bool  # marked {.unnumbered}, so the section's slides have no page number
+
+
+def parse_section(text: str, line: int, errors: list[str]) -> SectionHeading:
+    """The section heading whose text after `## ` is TEXT, on talk line LINE. ERRORS gets the attributes that sections
+    do not have, and attributes written in more than one pair of braces."""
+    name, attributes, groups = text, [], 0
+    while m := SECTION_ATTRIBUTES.search(name):
+        name, attributes, groups = name[:m.start()], m.group(1).split() + attributes, groups + 1
+    if groups > 1:
+        errors.append(f"line {line}: write the attributes of a section heading in one pair of braces, such as "
+                      "{.divider .unnumbered}")
+    errors += [f"line {line}: a section heading takes only {{.divider}} and {{.unnumbered}}, so {a!r} is unknown"
+               for a in attributes if a not in (".divider", ".unnumbered")]
+    return SectionHeading(name.strip(), line, divider=".divider" in attributes,
+                          unnumbered=".unnumbered" in attributes)
+
+
+def section_line(name: str, *, divider: bool, unnumbered: bool) -> str:
+    """The `## ` line of a section named NAME, in the form that parse_section reads."""
+    attributes = [a for a, on in ((".divider", divider), (".unnumbered", unnumbered)) if on]
+    return f"## {name} {{{' '.join(attributes)}}}" if attributes else f"## {name}"
 
 
 def parse(src: str, errors: list[str]) -> list[Slide]:
-    """The slides of the talk SRC. ERRORS gets each level-1 heading, each unknown section attribute, and the first
-    line of text under each section heading that has no slide of its own."""
+    """The slides of the talk SRC. ERRORS gets each level-1 heading, each unknown section attribute, each numbered
+    section after an unnumbered one, and the first line of text under each section heading that has no slide of its
+    own."""
     slides: list[Slide] = []
-    section = ""
+    heading = SectionHeading("", 0, divider=False, unnumbered=False)  # the section of the slides read next
+    first_unnumbered: SectionHeading | None = None
     lines = src.split("\n")  # pull numbers lines the same way, and splitlines also breaks at characters such as \x1d
     props, i = parse_front_matter(lines)
     current = None  # the slide that the text read next belongs to
@@ -460,14 +484,21 @@ def parse(src: str, errors: list[str]) -> list[Slide]:
     while i < len(lines):
         ln = lines[i]
         if ln.startswith("### "):
-            current = Slide(ln[4:].strip(), section, i + 1)
+            current = Slide(ln[4:].strip(), heading.name, i + 1, unnumbered=heading.unnumbered)
             slides.append(current)
             homeless = False
         elif ln.startswith("## "):
-            section, divider = parse_section(ln[3:], i + 1, errors)
-            current = Slide(section, section, i + 1, divider=True) if divider else None
+            heading = parse_section(ln[3:], i + 1, errors)
+            if heading.unnumbered and first_unnumbered is None:
+                first_unnumbered = heading
+            elif first_unnumbered is not None and not heading.unnumbered:
+                errors.append(f"line {i + 1}: section {heading.name!r} follows the unnumbered section "
+                              f"{first_unnumbered.name!r}. Keynote numbers slides by position, so mark it "
+                              f"{{.unnumbered}} or move it above line {first_unnumbered.line}.")
+            current = (Slide(heading.name, heading.name, i + 1, divider=True, unnumbered=heading.unnumbered)
+                       if heading.divider else None)
             slides += [current] if current else []
-            homeless = not divider
+            homeless = not heading.divider
         elif ln.startswith("# "):
             errors.append(f"line {i + 1}: {ln.strip()!r} is a level-1 heading. A section takes '## ' and a slide "
                           "takes '### '.")
@@ -478,9 +509,9 @@ def parse(src: str, errors: list[str]) -> list[Slide]:
                 i += 1
         elif current is None:
             if homeless and ln.strip():
-                errors.append(f"line {i + 1}: the text under section {section!r} belongs to no slide. Put it under "
-                              "a '### ' slide heading, or end the section heading with {.divider} to give the "
-                              "section a slide.")
+                errors.append(f"line {i + 1}: the text under section {heading.name!r} belongs to no slide. Put it "
+                              "under a '### ' slide heading, or end the section heading with {.divider} to give "
+                              "the section a slide.")
                 homeless = False
         elif ln.startswith(">"):
             current.body.append(re.sub(r"^ ", "", ln[1:]).rstrip())
@@ -1561,9 +1592,29 @@ def add_layout(prs, source, name: str):
     return layout
 
 
+def footer_sections(slides: list[Slide]) -> list[tuple[str, bool]]:
+    """The name of each section whose slides among SLIDES show a footer label, with whether the section is
+    unnumbered."""
+    return list(dict.fromkeys((sl.section, sl.unnumbered) for sl in slides if sl.section and not sl.centered))
+
+
+def footer_label_width(style: Style, *, unnumbered: bool) -> float:
+    """The width of a section's footer label. An unnumbered slide has no page number, so its label may run to the
+    right margin."""
+    return body_width(style) if unnumbered else 900
+
+
+def hide_page_number(layout):
+    """Hide the slide count of the slide master and Keynote's slide number on the slides of LAYOUT."""
+    layout._element.set("showMasterSp", "0")
+    # Keynote shows the slide number on every slide once a document shows slide numbers.
+    set_text_color(slide_number(layout._element), "FFFFFF", alpha=0)
+
+
 def add_layouts(prs, slides: list[Slide], style: Style) -> dict:
-    """The layout of each slide of SLIDES, keyed by "cover", "divider", or the name of a section. A section's layout
-    carries the section's label, so a slide added in Keynote after a slide of the section shows the label too."""
+    """The layout of each slide of SLIDES, keyed by "cover", "divider", "unnumbered divider", or the name of a section
+    with whether the section is unnumbered. A section's layout carries the section's label, so a slide added in
+    Keynote after a slide of the section shows the label too."""
     blank = prs.slide_layouts.get_by_name("Blank")
     bullets = prs.slide_layouts.get_by_name("Title & Bullets")
     # The template's layout also has a bold body placeholder above the one at idx 1. Keynote makes that placeholder
@@ -1571,17 +1622,20 @@ def add_layouts(prs, slides: list[Slide], style: Style) -> dict:
     for ph in list(bullets.placeholders):
         if ph.placeholder_format.type == PP_PLACEHOLDER.BODY and ph.placeholder_format.idx != 1:
             ph._element.getparent().remove(ph._element)
-    cover = add_layout(prs, blank, "Cover")
-    cover._element.set("showMasterSp", "0")
-    # Keynote shows the slide number on every slide, the cover included, once a document shows slide numbers.
-    set_text_color(slide_number(cover._element), "FFFFFF", alpha=0)
-    layouts = {"": bullets, "cover": cover, "divider": add_layout(prs, blank, "Divider")}
+    layouts = {("", False): bullets, "cover": add_layout(prs, blank, "Cover"),
+               "divider": add_layout(prs, blank, "Divider"),
+               "unnumbered divider": add_layout(prs, blank, "Unnumbered Divider")}
+    hide_page_number(layouts["cover"])
+    hide_page_number(layouts["unnumbered divider"])
     fs = style.footer
-    for section in dict.fromkeys(sl.section for sl in slides if sl.section and not sl.centered):
+    for section, unnumbered in footer_sections(slides):
         layout = add_layout(prs, bullets, "".join(r.text for r in parse_inline(section, "regular", "000000", style)))
-        named(on_layout(layout), "section", add_text, style.slide.margin, fs.y, 900, 60,
+        named(on_layout(layout), "section", add_text, style.slide.margin, fs.y,
+              footer_label_width(style, unnumbered=unnumbered), 60,
               [parse_inline(section, "bold", fs.section_color, style)], fs.section_size, fs.section_pitch, style)
-        layouts[section] = layout
+        if unnumbered:
+            hide_page_number(layout)
+        layouts[section, unnumbered] = layout
     return layouts
 
 
@@ -1598,16 +1652,21 @@ def add_slide_number(s, n: int):
 
 def make_deck(slides: list[Slide], style: Style) -> Presentation:
     """The deck of SLIDES. The cover and section dividers set their title in the middle of the slide. Every other
-    slide takes the layout of its section, with its body, when it has one, in the body placeholder."""
+    slide takes the layout of its section, with its body, when it has one, in the body placeholder. The slides of
+    unnumbered sections show no page number, and the slide count leaves them out."""
     prs = Presentation(str(TEMPLATE))
     for sid in list(prs.slides._sldIdLst):
         prs.part.drop_rel(sid.rId)
         prs.slides._sldIdLst.remove(sid)
     style_master(prs, style)
-    add_page_number(prs, len(slides), style)
+    add_page_number(prs, sum(not sl.unnumbered for sl in slides), style)
     layouts = add_layouts(prs, slides, style)
     for n, sl in enumerate(slides, 1):
-        s = prs.slides.add_slide(layouts["cover" if sl.cover else "divider" if sl.divider else sl.section])
+        if sl.divider:
+            layout = layouts["unnumbered divider" if sl.unnumbered else "divider"]
+        else:
+            layout = layouts["cover"] if sl.cover else layouts[sl.section, sl.unnumbered]
+        s = prs.slides.add_slide(layout)
         for ph in list(s.placeholders):
             fmt = ph.placeholder_format
             if not sl.centered and sl.body and fmt.type == PP_PLACEHOLDER.BODY and fmt.idx == 1:
@@ -1646,7 +1705,7 @@ def make_deck(slides: list[Slide], style: Style) -> Presentation:
                 tree.insert(place, element)
             else:
                 named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e, style)
-        if not sl.cover:
+        if not (sl.cover or sl.unnumbered):
             named(s, "page", add_slide_number, n)
         paragraphs = re.split(r"\n\s*\n", "\n".join(sl.notes).strip())
         notes = "\n".join(" ".join(p.split()) for p in paragraphs if p.strip())
@@ -1694,6 +1753,13 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
                 out.append(f"slide {n}: table '{t.header[0][:20]}' leaves the content area ({t.w:.0f}x{t.h:.0f})")
         if not "\n".join(sl.notes).strip():
             out.append(f"slide {n}: no script")
+    fs = style.footer
+    for section, unnumbered in footer_sections(slides):
+        label_w = runs_width(parse_inline(section, "bold", fs.section_color, style), fs.section_size, style)
+        limit = footer_label_width(style, unnumbered=unnumbered)
+        if label_w > limit:
+            out.append(f"section {section!r}: footer label is {label_w:.0f} pt wide and runs past its box; "
+                       f"the limit is {limit}")
     return out
 
 
@@ -1925,14 +1991,18 @@ def build(src: pathlib.Path, *, force: bool, open_deck: bool):
 
 
 def timing(slides: list[Slide], wpm: float):
-    """Spoken time per slide from the script's word count, against <!-- 1m 15s --> checkpoints."""
+    """Spoken time per slide from the script's word count, against <!-- 1m 15s --> checkpoints. Unnumbered slides
+    stay out of the running total."""
     elapsed = 0.0
     fmt = lambda s: f"{int(s // 60)}:{int(s % 60):02d}"
     for n, sl in enumerate(slides, 1):
         words = len(" ".join(sl.notes).split())
+        title = re.sub(r"[*`]", "", sl.title)
+        if sl.unnumbered:
+            print(f"{n:>3}  {words:>4} words  {fmt(words / wpm * 60):>5}  {'unnumbered':<11}  {title[:48]}")
+            continue
         elapsed += words / wpm * 60
         plan = f"   planned {fmt(sl.checkpoint)}  ({elapsed - sl.checkpoint:+.0f} s)" if sl.checkpoint is not None else ""
-        title = re.sub(r"[*`]", "", sl.title)
         print(f"{n:>3}  {words:>4} words  {fmt(words / wpm * 60):>5}  total {fmt(elapsed):>5}  {title[:48]}{plan}")
 
 

@@ -19,8 +19,8 @@ on run argv
 				set transition properties of slide (i as integer) of d to {transition effect:magic move, transition duration:1.0}
 			end repeat
 			-- Keynote's PowerPoint import shows the number of each slide that has a slide number placeholder, and only
-			-- this switch shows it on slides added later. It shows the number on the cover too, which the cover's
-			-- layout draws transparent.
+			-- this switch shows it on slides added later. It shows the number on the cover and on unnumbered slides
+			-- too, whose layouts draw it transparent.
 			set slide numbers showing of d to true
 			-- Keynote imports the header row of a PowerPoint table as an ordinary row.
 			repeat with s in slides of d

@@ -16,6 +16,7 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 ## Slide rules
 
 - A section is a `## ` heading and a slide is a `### ` heading. End a section heading with `{.divider}` only for a section that the speaker wants announced by its own slide, such as Backups.
+- Put backup slides after the last slide of the talk, in one section per question they answer. Name each such section for its question, and end its heading with `{.unnumbered}`. A divider that introduces the backup slides ends with `{.divider .unnumbered}`.
 - One idea per slide, stated as a sentence in the title, with the key phrase in `**bold**`.
 - At most 3 body lines and 25 body words. The script carries the detail.
 - Prefer one diagram over several text boxes. Place shapes freely on the canvas where the explanation needs them, not on a grid or in a vertical stack.

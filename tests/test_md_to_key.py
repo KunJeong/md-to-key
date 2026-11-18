@@ -1,4 +1,4 @@
-"""Tests that run without Keynote: the .pptx a build hands Keynote, lint, and pull on two saved Keynote exports.
+"""Tests that run without Keynote: the .pptx a build hands Keynote, lint, time, and pull on two saved Keynote exports.
 
 Run them with the interpreter md-to-key is installed with:
 
@@ -507,6 +507,23 @@ class PullEditsTest(unittest.TestCase):
         self.assertNotIn("## Section", result.text)
         self.assertEqual(result.leftovers, [])
 
+    def test_a_renamed_unnumbered_divider_stays_unnumbered(self):
+        original = """
+            ## Backups {.divider .unnumbered}
+
+            > Slides for questions
+
+            Divider script.
+
+            ## Why not compare clients against each other? {.unnumbered}
+
+            ### One
+
+            Script.
+            """
+        result = self.pull(original, original.replace("## Backups", "## Extra slides"))
+        self.assertIn("## Extra slides {.divider .unnumbered}", result.text)
+
     def test_an_edit_lands_on_its_line_after_a_character_that_splitlines_breaks_at(self):
         original = "## S\n\n### One\n\nScript with a \x1d in it.\n\n### Two\n\nScript two.\n"
         result = self.pull(original, original.replace("### Two", "### Two renamed"))
@@ -604,6 +621,77 @@ class SectionTest(Build):
         cover = prs.slides[0].slide_layout
         self.assertEqual(cover._element.get("showMasterSp"), "0")
         self.assertEqual(talk.slide_number(cover._element).find(".//" + qn("a:alpha")).get("val"), "0")
+
+    BACKUPS = """
+        ## Results
+
+        ### One
+
+        Script one.
+
+        ## Backups {.divider .unnumbered}
+
+        > Slides for questions
+
+        Divider script.
+
+        ## Why not compare clients against each other? {.unnumbered}
+
+        ### Two
+
+        Script two.
+        """
+
+    def test_unnumbered_slides_have_no_page_number_and_stay_out_of_the_count(self):
+        prs = self.pptx(self.BACKUPS)
+        numbers = [[f.get("type") for f in s._element.iter(qn("a:fld"))] for s in prs.slides]
+        self.assertEqual(numbers, [["slidenum"], [], []])
+        count = next(s for s in prs.slide_master.shapes if s.name == "md-to-key page count")
+        self.assertEqual(count.text_frame.text, " / 1")
+        self.assertEqual([s.slide_layout.name for s in prs.slides],
+                         ["Results", "Unnumbered Divider", "Why not compare clients against each other?"])
+        for s in list(prs.slides)[1:]:
+            layout = s.slide_layout._element
+            self.assertEqual(layout.get("showMasterSp"), "0")
+            self.assertEqual(talk.slide_number(layout).find(".//" + qn("a:alpha")).get("val"), "0")
+        label = next(s for s in prs.slides[2].slide_layout.shapes if s.name == "md-to-key section")
+        self.assertEqual(label.width / 12700, 1920 - 2 * 99)
+
+    def test_a_section_name_used_numbered_and_unnumbered_keeps_the_numbered_page_number(self):
+        prs = self.pptx("## Results\n\n### One\n\nScript.\n\n## Results {.unnumbered}\n\n### Two\n\nScript.\n")
+        self.assertEqual([s.slide_layout._element.get("showMasterSp") for s in prs.slides], ["1", "0"])
+
+    def stopping_error(self, source: str) -> str:
+        """The message with which `md-to-key time` stops on the talk SOURCE."""
+        path = self.write("talk.md", source)
+        with self.assertRaises(SystemExit) as stop:
+            self.run_command("time", str(path))
+        return stop.exception.code
+
+    def test_a_numbered_section_after_an_unnumbered_one_stops_a_command(self):
+        message = self.stopping_error("## Q {.unnumbered}\n\n### One\n\nScript.\n\n## Results\n\n### Two\n\nScript.\n")
+        self.assertEqual(message, "error: line 7: section 'Results' follows the unnumbered section 'Q'. Keynote "
+                                  "numbers slides by position, so mark it {.unnumbered} or move it above line 1.")
+
+    def test_attributes_in_two_pairs_of_braces_stop_a_command(self):
+        message = self.stopping_error("## Backups {.divider} {.unnumbered}\n\nDivider script.\n")
+        self.assertEqual(message, "error: line 1: write the attributes of a section heading in one pair of braces, "
+                                  "such as {.divider .unnumbered}")
+
+    def test_lint_reports_a_footer_label_only_where_it_runs_past_its_box(self):
+        question = "Why does fuzzing need the specification at all?"
+        path = self.write("talk.md", f"## {question}\n\n### One\n\nScript.\n\n"
+                                     f"## Also {question} {{.unnumbered}}\n\n### Two\n\nScript.\n")
+        footer = [m for m in self.run_command("lint", str(path)).splitlines() if "footer label" in m]
+        self.assertEqual(len(footer), 1)
+        self.assertTrue(footer[0].startswith(f"section '{question}': footer label is "))
+        self.assertTrue(footer[0].endswith("runs past its box; the limit is 900"))
+
+    def test_time_leaves_unnumbered_slides_out_of_the_total(self):
+        path = self.write("talk.md", "## A\n\n### One\n\none two three\n\n## Q {.unnumbered}\n\n### Two\n\nfour five six\n")
+        self.assertEqual(self.run_command("time", str(path), "60").splitlines(),
+                         ["  1     3 words   0:03  total  0:03  One",
+                          "  2     3 words   0:03  unnumbered   Two"])
 
 
 class ParserTest(Build):

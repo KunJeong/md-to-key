@@ -35,7 +35,7 @@ from .style import HOUSE, NAME as KIND_NAME, Kind, Style
 from .style import load as load_style
 from .talk import (FENCE, RELATIONS, TOK, Code, Edge, Obj, Slide, Table, check_closed, connector_plan, digest,
                    is_key_unchanged, keynote_script, load, make_deck, math_spans, open_in_keynote, outputs,
-                   parse_front_matter, placement_kind, route, split_ids)
+                   parse_front_matter, placement_kind, route, section_line, split_ids)
 
 TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores positions with rounding noise.
 SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
@@ -815,7 +815,7 @@ def title_replacement(n: int, sl: Slide, pair, style: Style, names) -> Replaceme
         return None
     if sl.divider:
         title = centered_title(found)
-        heading = f"## {title} {{.divider}}"
+        heading = section_line(title, divider=True, unnumbered=sl.unnumbered)
     else:
         title = markup(found, base_face="regular", base_color=style.title.color, mono=False, style=style,
                        sources=math_sources(sl.title), names=names, separator=" ")

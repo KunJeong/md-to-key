@@ -48,8 +48,8 @@ The build refuses to overwrite `talk.key` if it changed after the last build, wh
 | --- | --- |
 | `md-to-key pptx talk.md` | only `.md-to-key/talk/talk.pptx`, without Keynote |
 | `md-to-key pull talk.md [--dry-run]` | the edits made in `talk.key`, written into `talk.md` |
-| `md-to-key lint talk.md` | slides with more body lines or words than the stylesheet's `[lint]` table allows, titles that wrap, shapes off the slide, slides without a script, and LaTeX commands or colors the build does not know |
-| `md-to-key time talk.md [WPM]` | spoken time per slide at 130 words per minute, compared with `<!-- 1m 15s -->` checkpoints |
+| `md-to-key lint talk.md` | slides with more body lines or words than the stylesheet's `[lint]` table allows, titles and footer labels that wrap, shapes off the slide, slides without a script, and LaTeX commands or colors the build does not know |
+| `md-to-key time talk.md [WPM]` | spoken time per slide at 130 words per minute, compared with `<!-- 1m 15s -->` checkpoints, with unnumbered slides and their checkpoints left out of the total |
 | `md-to-key notes-export "Deck.key"` | the presenter notes of an open Keynote document as one Markdown file |
 | `md-to-key notes-import "Deck.key" notes.md` | notes edited in that file, written back slide by slide |
 
@@ -81,18 +81,32 @@ The name of a section is the footer label of its slides. The build gives each se
 A section heading that ends with `{.divider}` also adds a divider slide, which shows the section's name in bold in the middle of the slide:
 
 ```markdown
-## Backups {.divider}
+## Evaluation {.divider}
 
-> Slides for questions
+> Six clients over three months
 
 The script of the divider.
 
-### **First** backup slide
+### **Coverage** grows with each fork
 ```
 
 The `>` lines and the script between the section heading and the first slide belong to the divider, and the `>` lines go below the name. A divider has no footer label.
 
 The page number is Keynote's own slide number, so Keynote renumbers the slides when one is added, moved, or deleted. Keynote has no field for the number of slides, so the count after the slash is text on the slide master that each build rewrites. A slide added in Keynote shows the old count until the next build. The cover has no page number.
+
+A section heading that ends with `{.unnumbered}` gives the section's slides no page number, and the count after the slash leaves them out. A heading with both attributes writes them in one pair of braces, as in `{.divider .unnumbered}`. Keynote numbers each slide by its position in the deck, so unnumbered sections go after every numbered slide. A numbered section after an unnumbered one stops the build. An unnumbered slide has no page number at the right of its footer, so its footer label may run to the right margin. A slide added in Keynote after an unnumbered slide takes its layout and has no page number either.
+
+Backup slides, for example, can take one unnumbered section per question, named for the question that the section's slides answer:
+
+```markdown
+## Backups {.divider .unnumbered}
+
+> Slides for questions
+
+## Why not compare clients against each other? {.unnumbered}
+
+### **Differential** testing finds disagreements, not bugs
+```
 
 ### Body text
 
