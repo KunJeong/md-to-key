@@ -428,7 +428,7 @@ class PullEditsTest(unittest.TestCase):
 
         self.assertIn("a -- b", self.pull(original, original, mutate=drop_head).text)
 
-    def test_the_cover_title_and_byline_come_back_and_other_text_is_listed(self):
+    def test_the_cover_title_and_byline_come_back(self):
         original = """
             ---
             title: "Name: A talk"
@@ -445,16 +445,10 @@ class PullEditsTest(unittest.TestCase):
             Script.
             """
         edited = original.replace("A talk", "A better talk").replace("Author One", "Author Two")
-
-        def rename_section(prs):
-            for t in shape(prs, 1, "section")._element.iter(qn("a:t")):
-                t.text = "Renamed"
-
-        result = self.pull(original, edited, mutate=rename_section)
+        result = self.pull(original, edited)
         self.assertIn('title: "Name: A better talk"', result.text)
         self.assertIn("> Author Two", result.text)
-        self.assertEqual(result.leftovers, ["slide 2  section label text or style changed, which pull does not copy "
-                                            "for it"])
+        self.assertEqual(result.leftovers, [])
 
     def test_cells_the_speaker_left_alone_keep_their_source(self):
         original = """
@@ -496,6 +490,43 @@ class PullEditsTest(unittest.TestCase):
         original = "# S\n\n## One\n\nScript with a \x1d in it.\n\n## Two\n\nScript two.\n"
         result = self.pull(original, original.replace("## Two", "## Two renamed"))
         self.assertEqual(result.text, original.replace("## Two", "## Two renamed"))
+
+
+class FooterTest(Build):
+    TALK = """
+        ---
+        title: "A talk"
+        ---
+
+        # Motivation [now]{.coral}
+
+        ## One
+
+        Script one.
+
+        # Backups
+
+        ## Two
+
+        Script two.
+        """
+
+    def test_each_section_has_a_layout_with_its_label(self):
+        prs = self.pptx(self.TALK)
+        layouts = [s.slide_layout.name for s in prs.slides]
+        self.assertEqual(layouts, ["Cover", "Motivation now", "Backups"])
+        label = next(s for s in prs.slides[1].slide_layout.shapes if s.name == "md-to-key section")
+        self.assertEqual(label.text_frame.text, "Motivation now")
+
+    def test_every_slide_but_the_cover_has_keynotes_slide_number(self):
+        prs = self.pptx(self.TALK)
+        numbers = [[f.get("type") for f in s._element.iter(qn("a:fld"))] for s in prs.slides]
+        self.assertEqual(numbers, [[], ["slidenum"], ["slidenum"]])
+        count = next(s for s in prs.slide_master.shapes if s.name == "md-to-key page count")
+        self.assertEqual(count.text_frame.text, " / 3")
+        cover = prs.slides[0].slide_layout
+        self.assertEqual(cover._element.get("showMasterSp"), "0")
+        self.assertEqual(talk.slide_number(cover._element).find(".//" + qn("a:alpha")).get("val"), "0")
 
 
 class ParserTest(Build):

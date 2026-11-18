@@ -765,7 +765,7 @@ def describe(key: tuple[str, int], sl: Slide) -> str:
         return f"code panel {sl.codes[int(arg)].id or int(arg) + 1}"
     if role == "table":
         return f"table {int(arg) + 1}"
-    return {"object": arg, "body": "body text", "section": "section label", "page": "page number"}[role]
+    return {"object": arg, "body": "body text", "page": "slide number"}.get(role, f"shape {name!r}")
 
 
 # ---------------------------------------------------------------- phase 1: text with its own lines
@@ -1358,6 +1358,8 @@ def slide_leftovers(n: int, sl: Slide, pair: SlidePair, emitted: dict, style: St
     out = list(notes)
     for key in list(built) + [k for k in found if k not in built]:
         what = describe(key, sl)
+        if key[0] == "md-to-key page" and key in found and key in built:
+            continue  # Keynote fits the slide number to its digits, which change when slides are added or removed
         if key not in found:
             out.append(f"{what} deleted")
         elif key not in built:

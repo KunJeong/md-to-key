@@ -1,4 +1,4 @@
--- usage: osascript finish.applescript DOCNAME OUT.key "i,j" : on the open document DOCNAME, set Magic Move on listed slides, make the first row of every table its header row, save as OUT.key, close
+-- usage: osascript finish.applescript DOCNAME OUT.key "i,j" : on the open document DOCNAME, set Magic Move on listed slides, make the first row of every table its header row, show slide numbers, save as OUT.key, close
 -- The document is closed even when saving fails, so that the next build does not find it open.
 on run argv
 	set docName to item 1 of argv
@@ -18,6 +18,10 @@ on run argv
 			repeat with i in mm
 				set transition properties of slide (i as integer) of d to {transition effect:magic move, transition duration:1.0}
 			end repeat
+			-- Keynote's PowerPoint import shows the number of each slide that has a slide number placeholder, and only
+			-- this switch shows it on slides added later. It shows the number on the cover too, which the cover's
+			-- layout draws transparent.
+			set slide numbers showing of d to true
 			-- Keynote imports the header row of a PowerPoint table as an ordinary row.
 			repeat with s in slides of d
 				repeat with t in tables of s

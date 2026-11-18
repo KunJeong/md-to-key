@@ -54,6 +54,7 @@ import re
 import subprocess
 import sys
 import time
+import types
 
 from lxml import etree
 from PIL import ImageFont
@@ -61,7 +62,10 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
+from pptx.parts.slide import SlideLayoutPart
+from pptx.shapes.shapetree import SlideShapes
 from pptx.util import Emu, Pt
 
 from . import keyfile, latex
@@ -1437,26 +1441,85 @@ def style_master(prs, style: Style):
             body_pr.set(side, "0")
 
 
-def add_footer(s, sl: Slide, n: int, total: int, style: Style):
+def on_layout(layout) -> types.SimpleNamespace:
+    """A stand-in slide whose shapes go onto LAYOUT, a slide layout or the slide master, so that add_text and named
+    work on it as on a slide."""
+    return types.SimpleNamespace(shapes=SlideShapes(layout.shapes._spTree, layout))
+
+
+def slide_number(tree):
+    """The slide number placeholder in TREE, the XML of a slide, a slide layout, or the slide master."""
+    return next((sp for sp in tree.iter(qn("p:sp"))
+                 if (ph := sp.find(".//" + qn("p:ph"))) is not None and ph.get("type") == "sldNum"), None)
+
+
+def set_text_color(sp, color: str, alpha: float = 1):
+    """Give the first list level of the placeholder SP the text color COLOR at opacity ALPHA."""
+    lst = sp.find(qn("p:txBody")).find(qn("a:lstStyle"))
+    level = lst.find(qn("a:lvl1pPr"))
+    level = etree.SubElement(lst, qn("a:lvl1pPr")) if level is None else level
+    rpr = level.find(qn("a:defRPr"))
+    rpr = etree.SubElement(level, qn("a:defRPr")) if rpr is None else rpr
+    for old in rpr.findall(qn("a:solidFill")):
+        rpr.remove(old)
+    fill = etree.Element(qn("a:solidFill"))
+    clr = etree.SubElement(fill, qn("a:srgbClr"), val=color)
+    if alpha < 1:
+        etree.SubElement(clr, qn("a:alpha"), val=str(int(alpha * 100000)))
+    rpr.insert(0, fill)
+
+
+def add_page_number(prs, total: int, style: Style):
+    """Put Keynote's slide number and the slide count TOTAL at the right of the footer of the slide master, which
+    every layout shows. Keynote has no field for the slide count, so the count is text that each build rewrites."""
     fs = style.footer
-    if sl.section:
-        named(s, "section", add_text, style.slide.margin, fs.y, 900, 60,
-              [[Run(sl.section, "bold", fs.section_color)]], fs.section_size, fs.section_pitch, style)
-    if not sl.cover:
-        runs = [Run(str(n), "bold", fs.page_color), Run(" / ", "bold", fs.page_separator_color),
-                Run(str(total), "bold", fs.page_color)]
-        named(s, "page", add_text, style.slide.width - fs.page_margin - 400, fs.y + 4, 400, 50, [runs], fs.page_size,
-              fs.page_pitch, style, "r")
+    runs = [Run(" / ", "bold", fs.page_separator_color), Run(str(total), "bold", fs.page_color)]
+    count_w = runs_width(runs, fs.page_size, style)
+    right = style.slide.width - fs.page_margin
+    master = prs.slide_master
+    named(on_layout(master), "page count", add_text, right - count_w, fs.y + 4, count_w, 50, [runs], fs.page_size,
+          fs.page_pitch, style, "r")
+    sp = slide_number(master.element)
+    xfrm = sp.find(qn("p:spPr")).find(qn("a:xfrm"))
+    xfrm.find(qn("a:off")).set("x", str(P(right - count_w - 400)))
+    xfrm.find(qn("a:off")).set("y", str(P(fs.y + 4)))
+    xfrm.find(qn("a:ext")).set("cx", str(P(400)))
+    xfrm.find(qn("a:ext")).set("cy", str(P(50)))
+    body_pr = sp.find(qn("p:txBody")).find(qn("a:bodyPr"))
+    for child in list(body_pr):
+        body_pr.remove(child)
+    body_pr.attrib.update({"wrap": "square", "anchor": "t", "lIns": "0", "tIns": "0", "rIns": "0", "bIns": "0"})
+    level = sp.find(qn("p:txBody")).find(qn("a:lstStyle")).find(qn("a:lvl1pPr"))
+    level.set("algn", "r")
+    spacing = level.find(qn("a:lnSpc"))
+    for child in list(spacing):
+        spacing.remove(child)
+    etree.SubElement(spacing, qn("a:spcPts"), val=str(int(fs.page_pitch * 100)))
+    face = style.fonts["bold"]
+    rpr = level.find(qn("a:defRPr"))
+    rpr.attrib.update({"sz": str(int(fs.page_size * 100)), "b": "1" if face.bold else "0"})
+    etree.SubElement(rpr, qn("a:latin"), typeface=face.family)
+    set_text_color(sp, fs.page_color)
 
 
-def make_deck(slides: list[Slide], style: Style) -> Presentation:
-    """The deck of SLIDES. A slide other than the cover takes the layout Title & Bullets, with its body, when it has
-    one, in the body placeholder."""
-    prs = Presentation(str(TEMPLATE))
-    for sid in list(prs.slides._sldIdLst):
-        prs.part.drop_rel(sid.rId)
-        prs.slides._sldIdLst.remove(sid)
-    style_master(prs, style)
+def add_layout(prs, source, name: str):
+    """A copy of the slide layout SOURCE, named NAME, among the layouts of the slide master."""
+    master, package = prs.slide_master, prs.part.package
+    part = SlideLayoutPart(package.next_partname("/ppt/slideLayouts/slideLayout%d.xml"), source.part.content_type,
+                           package, copy.deepcopy(source._element))
+    part.relate_to(master.part, RT.SLIDE_MASTER)
+    ids = master.element.get_or_add_sldLayoutIdLst()
+    taken = [int(e.get("id")) for e in ids] + [int(e.get("id")) for e in prs.part._element.sldMasterIdLst]
+    entry = etree.SubElement(ids, qn("p:sldLayoutId"), id=str(max(taken) + 1))
+    entry.set(qn("r:id"), master.part.relate_to(part, RT.SLIDE_LAYOUT))
+    layout = part.slide_layout
+    layout.name = name
+    return layout
+
+
+def add_layouts(prs, slides: list[Slide], style: Style) -> dict:
+    """The layout of each slide of SLIDES, keyed by "cover" or the name of a section. A section's layout
+    carries the section's label, so a slide added in Keynote after a slide of the section shows the label too."""
     blank = prs.slide_layouts.get_by_name("Blank")
     bullets = prs.slide_layouts.get_by_name("Title & Bullets")
     # The template's layout also has a bold body placeholder above the one at idx 1. Keynote makes that placeholder
@@ -1464,9 +1527,43 @@ def make_deck(slides: list[Slide], style: Style) -> Presentation:
     for ph in list(bullets.placeholders):
         if ph.placeholder_format.type == PP_PLACEHOLDER.BODY and ph.placeholder_format.idx != 1:
             ph._element.getparent().remove(ph._element)
-    total = len(slides)
+    cover = add_layout(prs, blank, "Cover")
+    cover._element.set("showMasterSp", "0")
+    # Keynote shows the slide number on every slide, the cover included, once a document shows slide numbers.
+    set_text_color(slide_number(cover._element), "FFFFFF", alpha=0)
+    layouts = {"": bullets, "cover": cover}
+    fs = style.footer
+    for section in dict.fromkeys(sl.section for sl in slides if sl.section and not sl.cover):
+        layout = add_layout(prs, bullets, "".join(r.text for r in parse_inline(section, "regular", "000000", style)))
+        named(on_layout(layout), "section", add_text, style.slide.margin, fs.y, 900, 60,
+              [parse_inline(section, "bold", fs.section_color, style)], fs.section_size, fs.section_pitch, style)
+        layouts[section] = layout
+    return layouts
+
+
+def add_slide_number(s, n: int):
+    """Keynote's slide number on S, which shows N, the number Keynote gives the slide, until Keynote numbers it."""
+    sp = copy.deepcopy(slide_number(s.slide_layout._element))
+    sp.find(qn("p:nvSpPr")).find(qn("p:cNvPr")).set("id", str(s.shapes._next_shape_id))
+    props = sp.find(qn("p:spPr"))
+    for xfrm in props.findall(qn("a:xfrm")):
+        props.remove(xfrm)
+    etree.SubElement(sp.find(".//" + qn("a:fld")), qn("a:t")).text = str(n)
+    s.shapes._spTree.append(sp)
+
+
+def make_deck(slides: list[Slide], style: Style) -> Presentation:
+    """The deck of SLIDES. The cover sets its title in the middle of the slide. Every other slide takes the layout of
+    its section, with its body, when it has one, in the body placeholder."""
+    prs = Presentation(str(TEMPLATE))
+    for sid in list(prs.slides._sldIdLst):
+        prs.part.drop_rel(sid.rId)
+        prs.slides._sldIdLst.remove(sid)
+    style_master(prs, style)
+    add_page_number(prs, len(slides), style)
+    layouts = add_layouts(prs, slides, style)
     for n, sl in enumerate(slides, 1):
-        s = prs.slides.add_slide(blank if sl.cover else bullets)
+        s = prs.slides.add_slide(layouts["cover" if sl.cover else sl.section])
         for ph in list(s.placeholders):
             fmt = ph.placeholder_format
             if not sl.cover and sl.body and fmt.type == PP_PLACEHOLDER.BODY and fmt.idx == 1:
@@ -1505,7 +1602,8 @@ def make_deck(slides: list[Slide], style: Style) -> Presentation:
                 tree.insert(place, element)
             else:
                 named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e, style)
-        add_footer(s, sl, n, total, style)
+        if not sl.cover:
+            named(s, "page", add_slide_number, n)
         paragraphs = re.split(r"\n\s*\n", "\n".join(sl.notes).strip())
         notes = "\n".join(" ".join(p.split()) for p in paragraphs if p.strip())
         if notes:

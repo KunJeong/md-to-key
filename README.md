@@ -70,6 +70,12 @@ Everything that is not a heading, a `>` line, or a fenced block is the script.
 
 Folding the fenced blocks in the editor leaves the titles and the script, which reads as the talk from start to end. [examples/spectrum.md](examples/spectrum.md) is a complete talk.
 
+### Footer
+
+The name of a section is the footer label of its slides. The build gives each section a slide layout named after it, and the layout carries the label. A slide added in Keynote takes the layout of the selected slide, so it shows the label of its section too.
+
+The page number is Keynote's own slide number, so Keynote renumbers the slides when one is added, moved, or deleted. Keynote has no field for the number of slides, so the count after the slash is text on the slide master that each build rewrites. A slide added in Keynote shows the old count until the next build. The cover has no page number.
+
 ### Body text
 
 The `>` lines of a slide are its body, which goes into the body placeholder of Keynote's Title & Bullets layout. Their text is Markdown, so the slide reads in Obsidian as it does in Keynote:
@@ -295,7 +301,7 @@ Positions keep the form of their scene line:
 - Code panels, inference rules, and equations keep the size their text gives them, so pull copies only their position. An object whose text changed takes its size from the new text in the next build.
 - A change goes into the line that set the value when that line is on the same slide and names only that object. Otherwise it goes into the slide's last line for that object, or into a new line at the end of the slide's scene. Earlier slides keep their look. A later slide that shares the scene through `...` gets a line too when Keynote still shows the old value there.
 
-pull lists the edits it cannot copy under `not carried over`. These include added or deleted shapes and slides, the text and style of inference rules, the section label, code captions, moved titles and body text, hand-edited arrows and marks, transitions, and styles that no kind has. An arrow or mark that nobody edited follows its boxes in the next build. When the list is empty, pull records `talk.key` as matching `talk.md`, so the next `md-to-key build talk.md` runs without `--force`. Otherwise, copy the listed edits by hand and build with `--force`.
+pull lists the edits it cannot copy under `not carried over`. These include added or deleted shapes and slides, the text and style of inference rules, code captions, moved titles and body text, hand-edited arrows and marks, transitions, and styles that no kind has. pull reads the slides and not their layouts, so it neither copies nor lists an edit to a layout, such as a section label. An arrow or mark that nobody edited follows its boxes in the next build. When the list is empty, pull records `talk.key` as matching `talk.md`, so the next `md-to-key build talk.md` runs without `--force`. Otherwise, copy the listed edits by hand and build with `--force`.
 
 pull refuses when `talk.md` changed after the last build, because it writes into the talk as that build read it. It also refuses while Keynote has `talk.key` open. `--dry-run` prints the edits without writing `talk.md` or a stylesheet.
 
