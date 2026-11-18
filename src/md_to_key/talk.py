@@ -422,7 +422,7 @@ def parse_front_matter(lines: list[str]) -> tuple[dict[str, str], int]:
 def parse(src: str) -> list[Slide]:
     slides: list[Slide] = []
     section = ""
-    lines = src.splitlines()
+    lines = src.split("\n")  # pull numbers lines the same way, and splitlines also breaks at characters such as \x1d
     props, i = parse_front_matter(lines)
     if props.get("title"):
         slides.append(Slide(props["title"], "", 1, cover=True))

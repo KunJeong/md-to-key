@@ -492,6 +492,11 @@ class PullEditsTest(unittest.TestCase):
         self.assertEqual([(sl.title, [n for n in sl.notes if n.strip()]) for sl in slides],
                          [("One", ["Script one.", "Added."]), ("Two renamed", ["Script two."])])
 
+    def test_an_edit_lands_on_its_line_after_a_character_that_splitlines_breaks_at(self):
+        original = "# S\n\n## One\n\nScript with a \x1d in it.\n\n## Two\n\nScript two.\n"
+        result = self.pull(original, original.replace("## Two", "## Two renamed"))
+        self.assertEqual(result.text, original.replace("## Two", "## Two renamed"))
+
 
 class ParserTest(Build):
     def test_a_numbered_line_inside_a_paragraph_stays_text(self):
