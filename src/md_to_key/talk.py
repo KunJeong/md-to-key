@@ -1769,6 +1769,11 @@ def check_closed(key: pathlib.Path, command: str):
         sys.exit(f"Keynote has {clash[0]} open. Save and close it, then {command} again.")
 
 
+def is_key_unchanged(out: Outputs) -> bool:
+    """Whether out.key exists and has the digest that the last build recorded."""
+    return out.key.exists() and out.record.exists() and out.record.read_text().strip() == digest(out.key)
+
+
 def check_overwrite(out: Outputs, *, force: bool):
     """Exit if saving out.key would lose a document open in Keynote or edits made after the last build."""
     check_closed(out.key, "build")
@@ -1776,7 +1781,7 @@ def check_overwrite(out: Outputs, *, force: bool):
         return
     if not out.record.exists():
         sys.exit(f"{out.key} was not saved by md-to-key. Pass --force to overwrite it.")
-    if out.record.read_text().strip() != digest(out.key):
+    if not is_key_unchanged(out):
         talk = out.key.with_suffix(".md").name
         sys.exit(f"{out.key} changed after the last build. Run md-to-key pull {talk} to copy the edits into {talk}, "
                  "or pass --force to overwrite them.")

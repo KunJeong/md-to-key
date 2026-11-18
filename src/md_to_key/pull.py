@@ -34,8 +34,8 @@ from . import latex
 from .style import HOUSE, NAME as KIND_NAME, Kind, Style
 from .style import load as load_style
 from .talk import (FENCE, RELATIONS, TOK, Code, Edge, Obj, Slide, Table, check_closed, connector_plan, digest,
-                   keynote_script, load, make_deck, math_spans, open_in_keynote, outputs, parse_front_matter,
-                   placement_kind, route, split_ids)
+                   is_key_unchanged, keynote_script, load, make_deck, math_spans, open_in_keynote, outputs,
+                   parse_front_matter, placement_kind, route, split_ids)
 
 TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores positions with rounding noise.
 SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
@@ -1610,7 +1610,7 @@ def pull(src: pathlib.Path, *, dry_run: bool):
     if out.source_record.read_text().strip() != digest(src):
         sys.exit(f"{talk} changed after the last build. Undo those changes and pull again, because pull writes into "
                  f"{talk} as that build read it.")
-    if out.record.read_text().strip() == digest(out.key):
+    if is_key_unchanged(out):
         print(f"{deck} has no edits after the last build.")
         return
     check_closed(out.key, "pull")
