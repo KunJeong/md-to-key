@@ -37,7 +37,7 @@ SCENE lines:
 
 KINDS and arrow STYLES come from the stylesheet, style.toml beside this file.
 FLAGS: mono square top left bold
-KEYS:  right-of= left-of= below= above= gap=  in=FRAME  cx= cy=  on=ID match="substring"
+KEYS:  right-of= left-of= below= above= gap=  in=FRAME  cx= cy=  on=ID match="substring" line=N[-M]
        label="NAME" (infer)  out=SIDE[:pos] in=SIDE[:pos] bend=N  (arrows)
 TEXT:  **bold** *italic* `code` _{sub} $math$ $$display math$$ [text]{.color-or-kind} \\n
 
@@ -321,7 +321,7 @@ class Code:
     x: float | None = None  # the slide margin when None
     y: float = 400
     caption: str = ""
-    numbers: bool = False
+    numbers: bool | None = None  # line numbers in a gutter; None for the stylesheet's [code] numbers
     w: float | None = None
     h: float | None = None
     line: int = 0  # talk line of the opening fence
@@ -497,8 +497,8 @@ def parse_code(lang: str, attrs: str, block: list[str], line: int) -> Code:
             c.id = tok[1:]
         elif tok.startswith("@"):
             c.x, c.y = map(float, tok[1:].split(","))
-        elif tok == "numbers":
-            c.numbers = True
+        elif tok in ("numbers", "!numbers"):
+            c.numbers = tok == "numbers"
         elif "=" in tok:
             k, v = tok.split("=", 1)
             setattr(c, k, v.strip('"'))
@@ -658,17 +658,21 @@ def apply_scene(slide: Slide, prev: Slide | None, style: Style, errors: list[str
 
 
 def code_geometry(c: Code, style: Style):
+    """The layout of code panel C: the panel's padding and size, the top of the first line below the panel's top,
+    the width of a character, the width of the line numbers, the width of the gutter, which holds the line numbers
+    and the gap after them, and the rows of code."""
     cs = style.code
     rows = c.source.split("\n")
     cw = font(style, "mono", cs.size).getlength("x")
-    num_w = (len(str(len(rows))) + 1) * cw if c.numbers else 0
-    text_w = max(len(r) for r in rows) * cw + num_w
+    digits = len(str(len(rows))) * cw if c.numbers else 0
+    gutter = digits + cs.gutter_gap if c.numbers else 0
+    text_w = max(len(r) for r in rows) * cw + gutter
     cap_w = font(style, "regular", cs.caption_size).getlength(c.caption) if c.caption else 0
     pad = cs.pad
     top = (cs.caption_top + cs.caption_height) if c.caption else pad
     w = float(c.w) if c.w else max(text_w, cap_w) + 2 * pad
     h = float(c.h) if c.h else top + len(rows) * cs.pitch + pad
-    return dict(pad=pad, top=top, cw=cw, num_w=num_w, w=w, h=h, rows=rows)
+    return dict(pad=pad, top=top, cw=cw, digits=digits, gutter=gutter, w=w, h=h, rows=rows)
 
 
 def layout(slide: Slide, style: Style, errors: list[str]):
@@ -677,6 +681,8 @@ def layout(slide: Slide, style: Style, errors: list[str]):
     for c in slide.codes:
         if c.x is None:
             c.x = style.slide.margin
+        if c.numbers is None:
+            c.numbers = bool(style.code.numbers)
         g = code_geometry(c, style)
         c.w, c.h = g["w"], g["h"]
     done: set = set()
@@ -811,23 +817,49 @@ def layout_table(t: Table, y: float, style: Style):
     t.x, t.y = style.slide.margin, y
 
 
+LINE_RANGE = re.compile(r"(\d+)(?:-(\d+))?")
+
+
+def marked_rows(o: Obj, rows: list[str], sub: str) -> tuple[int, int] | str:
+    """The first and last row, counted from 0, that the mark O covers in a code panel with ROWS: the lines that
+    line=N or line=N-M names, or else the first line that holds SUB. A string says why there is no such row."""
+    if "line" not in o.keys:
+        row = next((i for i, r in enumerate(rows) if sub in r), -1)
+        return (row, row) if row >= 0 else f"{sub!r} not found"
+    m = LINE_RANGE.fullmatch(o.keys["line"])
+    first, last = (int(m.group(1)) - 1, int(m.group(2) or m.group(1)) - 1) if m else (-1, -1)
+    if not 0 <= first <= last < len(rows):
+        return f"line={o.keys['line']} names no lines between 1 and {len(rows)}"
+    if sub and first != last:
+        return "match= needs line= to name one line"
+    if sub and sub not in rows[first]:
+        return f"{sub!r} not found in line {first + 1}"
+    return first, last
+
+
 def mark_on(o: Obj, target, style: Style, errors, slide):
-    """Place a highlight rectangle over a substring of a code panel or a text object."""
+    """Place a highlight rectangle over a substring of a code panel or a text object, or over whole lines of a code
+    panel."""
     sub = o.keys.get("match", "")
     if isinstance(target, Code):
         g = code_geometry(target, style)
-        pad, pitch = style.code.mark_pad, style.code.pitch
-        row = int(o.keys.get("line", 0)) - 1 if "line" in o.keys else next(
-            (i for i, r in enumerate(g["rows"]) if sub in r), -1)
-        if row < 0:
-            errors.append(f"line {slide.line}: {o.id}: {sub!r} not found in code {target.id}")
+        rows, cw, pitch = g["rows"], g["cw"], style.code.pitch
+        span = marked_rows(o, rows, sub)
+        if isinstance(span, str):
+            errors.append(f"line {slide.line}: {o.id}: {span} in code {target.id}")
             o.x, o.y, o.w, o.h = 0, 0, 10, 10
             return
-        col = g["rows"][row].find(sub) if sub else 0
-        n = len(sub) if sub else len(g["rows"][row])
-        o.x = target.x + g["pad"] + g["num_w"] + col * g["cw"] - pad
-        o.y = target.y + g["top"] + row * pitch - pad
-        o.w, o.h = n * g["cw"] + 2 * pad, pitch + 2 * pad
+        first, last = span
+        if sub:
+            col, n = rows[first].find(sub), len(sub)
+        else:  # the lines from their leftmost character to the end of the longest
+            marked = [r.rstrip() for r in rows[first:last + 1]]
+            col = min((len(r) - len(r.lstrip()) for r in marked if r), default=0)
+            n = max(len(r) for r in marked) - col
+        px, py = style.code.mark_pad_x, style.code.mark_pad_y
+        o.x = target.x + g["pad"] + g["gutter"] + col * cw - px
+        o.y = target.y + g["top"] + first * pitch - py
+        o.w, o.h = n * cw + 2 * px, (last - first + 1) * pitch + 2 * py
     elif isinstance(target, Obj):
         lines = split_lines(target.text)
         row = next((i for i, l in enumerate(lines) if sub in l), -1)
@@ -1313,13 +1345,16 @@ def add_code(s, c: Code, style: Style):
     if c.caption:
         add_text(s, c.x + g["pad"] + 5, c.y + cs.caption_top, c.w - 2 * g["pad"], 60,
                  [[Run(c.caption, "regular", cs.caption_color)]], cs.caption_size, cs.pitch, style)
-    width = len(str(len(g["rows"])))
-    lines = []
-    for i, row in enumerate(g["rows"]):
-        runs = [Run(f"{i + 1:>{width}} ", "mono", cs.line_numbers)] if c.numbers else []
-        lines.append(runs + highlight(row, style))
-    add_text(s, c.x + g["pad"], c.y + g["top"], c.w - g["pad"], len(g["rows"]) * cs.pitch, lines, cs.size, cs.pitch,
-             style)
+    x, y, h = c.x + g["pad"], c.y + g["top"], len(g["rows"]) * cs.pitch
+    if c.numbers:
+        numbers = [[Run(str(i + 1), "mono", cs.line_numbers)] for i in range(len(g["rows"]))]
+        add_text(s, x, y, g["digits"], h, numbers, cs.size, cs.pitch, style, "r")
+        if cs.gutter_rule:
+            rule_x = x + g["digits"] + cs.gutter_gap / 2
+            add_path(s, [(rule_x, y), (rule_x, y + h)], cs.gutter_rule, cs.gutter_rule_width)
+    # pull reads the code from the panel's last shape.
+    add_text(s, x + g["gutter"], y, c.w - g["pad"] - g["gutter"], h, [highlight(row, style) for row in g["rows"]],
+             cs.size, cs.pitch, style)
 
 
 def named(s, name: str, add, *args, **kwargs):

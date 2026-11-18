@@ -142,7 +142,7 @@ The kinds and the arrow styles come from the [stylesheet](#stylesheet). The hous
 | `solid`, `blue`, `azure` | filled boxes such as Reject and Next state |
 | `frame` | outline only, gray label at the top |
 | `text`, `note`, `label`, `dim`, `red` | text without a box: black, gray, black medium, light gray, coral |
-| `mark` | square highlight laid over text, placed with `on=ID match="substring"` |
+| `mark` | square highlight laid over text, placed with `on=ID match="substring"`, or over lines of a code panel with `on=ID line=N-M` |
 | `infer` | inference rule in the code font: premise lines, a bar, the conclusion, and `label="name"` right of the bar |
 | `math` | a display equation in LaTeX |
 
@@ -152,7 +152,7 @@ Flags: `mono` (code font with highlighting), `square`, `top`, `left`, `bold`.
 
 The last line of an `infer` object is its conclusion, and the lines above it are its premises. An object with one line is an axiom, with the bar above the line. The bar is as wide as the object, so a rule whose premises are other `infer` objects sets `WxH` to span them.
 
-Placement keys: `right-of=`, `left-of=`, `below=`, `above=` with `gap=`, `in=FRAME`, `cx=`, `cy=`. Any kind placed with `on=ID match="substring"` becomes a highlight over that text, so `m hi-blue on=code match="x"` marks in another color.
+Placement keys: `right-of=`, `left-of=`, `below=`, `above=` with `gap=`, `in=FRAME`, `cx=`, `cy=`. Any kind placed with `on=ID match="substring"` becomes a highlight over that text, so `m hi-blue on=code match="x"` marks in another color. On a code panel, `line=N` looks for the substring in line N only, and `line=N` or `line=N-M` without `match=` covers whole lines, from their leftmost character to the end of the longest one.
 
 Arrow keys: `out=SIDE[:pos]`, `in=SIDE[:pos]`, `bend=N`. A side is `left`, `right`, `top`, or `bottom`, and `pos` is a fraction of the side or an absolute coordinate.
 
@@ -177,7 +177,7 @@ if prev_bal * 3 >= total_bal * 2:
 ```
 ````
 
-The panel is highlighted with the colors of the stylesheet's `[code]` table. A scene line `m mark on=pyspec match="total_bal * 2:"` draws the highlight box over that substring.
+The panel is highlighted with the colors of the stylesheet's `[code]` table. `numbers` puts line numbers in a gutter left of the code, with a thin line between the numbers and the code. A stylesheet with `numbers = true` in its `[code]` table gives every panel line numbers, and `!numbers` leaves them off one panel. A scene line `m mark on=pyspec match="total_bal * 2:"` draws the highlight box over that substring, and `m mark on=pyspec line=1` over the whole line.
 
 ### Cover
 

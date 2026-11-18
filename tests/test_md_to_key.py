@@ -80,6 +80,61 @@ class LayoutTest(Build):
         self.assertAlmostEqual(x + w / 2, 960, delta=1)
 
 
+CODE = """
+    # S
+
+    ## A **slide**
+
+    ```spectec {{#r @99,240{attrs}}}
+    relation Eval: exp ==> nat
+    rule Eval/if0-f:
+      -- Eval: e_1 ==> n_1
+      -- if n_1 =/= 0
+    ```
+
+    ```scene
+    {scene}
+    ```
+
+    Script.
+    """
+
+
+class CodeTest(Build):
+    def shapes(self, prs, name: str) -> list:
+        return [s for s in prs.slides[0].shapes if s.name == f"md-to-key {name}"]
+
+    def test_line_numbers_sit_in_a_gutter_left_of_the_code(self):
+        prs = self.pptx(CODE.format(attrs=" numbers", scene="m mark on=r line=3-4"))
+        panel, numbers, rule, code = self.shapes(prs, "code 0")
+        self.assertEqual([p.text for p in numbers.text_frame.paragraphs], ["1", "2", "3", "4"])
+        self.assertEqual(numbers.text_frame.paragraphs[0].alignment, talk.PP_ALIGN.RIGHT)
+        self.assertEqual(code.text_frame.paragraphs[0].text, "relation Eval: exp ==> nat")
+        style = talk.load_style(None)
+        number_x, _, number_w, _ = box(numbers)
+        code_x = box(code)[0]
+        self.assertAlmostEqual(code_x, number_x + number_w + style.code.gutter_gap, delta=0.1)
+        self.assertAlmostEqual(box(rule)[0], number_x + number_w + style.code.gutter_gap / 2, delta=0.1)
+        # A mark over lines 3 and 4 starts at their indentation and spans both lines.
+        x, y, w, h = box(shape(prs, 0, "object m"))
+        cw = talk.font(style, "mono", style.code.size).getlength("x")
+        self.assertAlmostEqual(x, code_x + 2 * cw - style.code.mark_pad_x, delta=0.1)
+        self.assertAlmostEqual(h, 2 * style.code.pitch + 2 * style.code.mark_pad_y, delta=0.1)
+
+    def test_the_stylesheet_turns_numbers_on_and_a_panel_turns_them_off(self):
+        files = {"talk.style.toml": "[code]\nnumbers = true\n"}
+        source = "---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(CODE.format(attrs="", scene="m mark on=r"))
+        self.assertEqual(len(self.shapes(self.pptx(source, files=files), "code 0")), 4)
+        source = source.replace("@99,240}", "@99,240 !numbers}")
+        self.assertEqual(len(self.shapes(self.pptx(source, files=files), "code 0")), 2)
+
+    def test_a_mark_names_lines_that_the_panel_has(self):
+        path = self.write("talk.md", CODE.format(attrs="", scene="m mark on=r line=4-5"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            talk.main(["pptx", str(path)])
+        self.assertIn("line=4-5 names no lines between 1 and 4", err.getvalue())
+
+
 class StylesheetTest(Build):
     def test_a_talk_stylesheet_adds_colors_kinds_and_arrow_styles(self):
         prs = self.pptx("---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(SCENE.format(

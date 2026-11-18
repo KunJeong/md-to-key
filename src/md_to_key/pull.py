@@ -897,8 +897,6 @@ def code_replacement(n: int, sl: Slide, k: int, c: Code, pair) -> Replacement | 
     if found == built:
         return None
     rows = found.split("\n")
-    if c.numbers:
-        rows = [re.sub(r"^\s*\d+ ", "", r) for r in rows]
     label = c.id or f"code {k + 1}"
     return Replacement(c.line + 1, c.end - 1, rows,
                        f"slide {n + 1:<3} {label:<6} {c.end - c.line - 1} lines -> {len(rows)} lines   "

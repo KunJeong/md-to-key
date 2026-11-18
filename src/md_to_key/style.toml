@@ -124,11 +124,16 @@ caption-size = 45
 caption-color = "gray"
 caption-top = 31      # between the panel's top and the caption
 caption-height = 77   # between the caption's top and the first line of code
-mark-pad = 13         # space between a mark and the code it marks
+mark-pad-x = 13       # space between a mark and the code it marks, left and right
+mark-pad-y = 0        # space above and below
 keyword = "keyword"
 name = "name"
 punctuation = "dim"   # brackets and comments
-line-numbers = "rule"
+numbers = false       # line numbers on every panel; a panel's `numbers` or `!numbers` overrides this
+line-numbers = "dim"  # color of the line numbers
+gutter-gap = 40       # between the line numbers and the code
+gutter-rule = "rule"  # line in the middle of the gap, or "none"
+gutter-rule-width = 2
 
 [objects]
 pad-y = 6             # space above and below the text of an auto-sized object

@@ -140,7 +140,7 @@ def merge(base: dict, extra: dict, path: pathlib.Path) -> dict:
 
 def is_color_key(key: str) -> bool:
     return key in {"color", "fill", "line", "background", "keyword", "name", "punctuation", "line-numbers",
-                   "header-rule", "row-rule"} or key.endswith("-color")
+                   "gutter-rule", "header-rule", "row-rule"} or key.endswith("-color")
 
 
 def color_resolver(colors: dict[str, str], files: tuple[pathlib.Path, ...]):
