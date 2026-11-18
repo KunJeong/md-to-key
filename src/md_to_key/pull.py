@@ -33,9 +33,9 @@ from pptx.oxml.ns import qn
 from . import latex
 from .style import HOUSE, NAME as KIND_NAME, Kind, Style
 from .style import load as load_style
-from .talk import (FENCE, RELATIONS, TOK, Code, Edge, Obj, Slide, Table, check_closed, connector_plan, digest,
-                   is_key_unchanged, keynote_script, load, make_deck, math_spans, open_in_keynote, outputs,
-                   parse_front_matter, placement_kind, route, section_line, split_ids)
+from .talk import (FENCE, RELATIONS, TOK, Code, Edge, Obj, Slide, Table, connector_plan, digest, export_deck,
+                   is_deck_open, is_key_unchanged, keynote_script, load, make_deck, math_spans, open_in_keynote,
+                   outputs, parse_front_matter, placement_kind, route, section_line, split_ids)
 
 TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores positions with rounding noise.
 SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
@@ -1610,14 +1610,17 @@ def pull(src: pathlib.Path, *, dry_run: bool):
     if out.source_record.read_text().strip() != digest(src):
         sys.exit(f"{talk} changed after the last build. Undo those changes and pull again, because pull writes into "
                  f"{talk} as that build read it.")
+    deck_open = is_deck_open(out.key, command="pull")
     if is_key_unchanged(out):
         print(f"{deck} has no edits after the last build.")
         return
-    check_closed(out.key, "pull")
-    document = open_in_keynote(out.key)
-    export = keynote_script("export.applescript", document, str(out.edited))
-    if export.returncode != 0:
-        sys.exit(f"Keynote could not export {out.key}: {export.stderr.strip()}")
+    if deck_open:
+        export_deck(out.key, to=out.edited, command="pull")
+    else:
+        document = open_in_keynote(out.key)
+        export = keynote_script("export.applescript", document, str(out.edited))
+        if export.returncode != 0:
+            sys.exit(f"Keynote could not export {out.key}: {export.stderr.strip()}")
     ask = input if sys.stdin.isatty() and not dry_run else None
     result = pull_edits(src.read_text(), src.parent, Presentation(str(out.baseline)), Presentation(str(out.edited)),
                         ask=ask, stylesheet=talk_stylesheet(src), dry_run=dry_run)

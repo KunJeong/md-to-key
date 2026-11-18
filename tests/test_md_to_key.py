@@ -1,4 +1,5 @@
-"""Tests that run without Keynote: the .pptx a build hands Keynote, lint, time, and pull on two saved Keynote exports.
+"""Tests that run without Keynote: the .pptx a build hands Keynote, lint, time, pull on two saved Keynote exports, and
+build and pull with Keynote's answers about an open deck stubbed.
 
 Run them with the interpreter md-to-key is installed with:
 
@@ -8,9 +9,11 @@ import contextlib
 import io
 import pathlib
 import shutil
+import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 from lxml import etree
 from pptx import Presentation
@@ -704,6 +707,63 @@ class ParserTest(Build):
     def test_dollar_amounts_do_not_hide_a_line_break(self):
         prs = self.pptx(SCENE.format(scene='a text "Costs $5\\nGains $6" @200,300'))
         self.assertEqual(len(shape(prs, 0, "object a")._element.findall(".//" + qn("a:p"))), 2)
+
+
+class OpenDeckTest(Build):
+    """build and pull while Keynote may have the deck open, with Keynote's answers stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.talk = self.write("talk.md", "## S\n\n### One\n\nScript.\n")
+        self.out = talk.outputs(self.talk)
+        self.out.pptx.parent.mkdir(parents=True)
+        self.out.key.write_bytes(b"deck as built")
+        self.out.record.write_text(talk.digest(self.out.key) + "\n")
+        self.out.source_record.write_text(talk.digest(self.talk) + "\n")
+        self.out.baseline.write_bytes(b"")
+        self.operations = []
+
+    def run_with(self, documents: list[str], answers: dict[str, str], *args: str) -> str:
+        """The output of md-to-key ARGS on the talk, or the message it exits with, while Keynote has DOCUMENTS open and
+        open-deck.applescript answers each operation as ANSWERS says. A build stops before it hands Keynote the .pptx."""
+        def script(name, key, operation, *rest, seconds=180):
+            self.operations.append(operation)
+            return subprocess.CompletedProcess([], 0, stdout=answers.get(operation, "") + "\n", stderr="")
+
+        with (mock.patch.object(talk, "keynote_documents", return_value=documents),
+              mock.patch.object(talk, "keynote_script", side_effect=script),
+              mock.patch.object(talk, "save_with_keynote")):
+            try:
+                return self.run_command(*args, str(self.talk))
+            except SystemExit as stop:
+                return str(stop.code)
+
+    def test_a_build_closes_an_open_deck_without_unsaved_changes(self):
+        output = self.run_with(["talk.key"], {"state": "saved", "close": "closed"}, "build", "--no-open")
+        self.assertIn("closed talk.key in Keynote, which had no unsaved changes", output)
+        self.assertEqual(self.operations, ["state", "close"])
+
+    def test_unsaved_changes_stop_a_build_and_a_pull(self):
+        for command in ("build", "pull"):
+            self.assertEqual(self.run_with(["talk.key"], {"state": "unsaved"}, command),
+                             f"Keynote has unsaved changes to talk.key. Save them, then {command} again.")
+
+    def test_saved_edits_stop_a_build_before_it_asks_keynote(self):
+        self.out.key.write_bytes(b"deck as edited")
+        self.assertIn("changed after the last build", self.run_with(["talk.key"], {"state": "saved"}, "build"))
+        self.assertEqual(self.operations, [])
+
+    def test_another_document_with_the_deck_name_stops_a_forced_build(self):
+        stop = "Keynote has talk.key open. Save and close it, then build again."
+        self.assertEqual(self.run_with(["talk.key", "talk.key"], {"state": "saved"}, "build", "--force"), stop)
+        self.out.key.unlink()
+        self.assertEqual(self.run_with(["talk.key"], {}, "build", "--force"), stop)
+        self.assertNotIn("close", self.operations)
+
+    def test_pull_asks_only_for_the_state_of_an_open_deck_without_edits(self):
+        self.assertEqual(self.run_with(["talk.key"], {"state": "saved"}, "pull"),
+                         "talk.key has no edits after the last build.\n")
+        self.assertEqual(self.operations, ["state"])
 
 
 if __name__ == "__main__":

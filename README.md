@@ -42,7 +42,7 @@ Obsidian does not list folders whose names start with a dot, so a vault shows on
 
 When the files are written, the build opens `talk.key` in Keynote. `--no-open` leaves the deck closed.
 
-The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. [`md-to-key pull talk.md`](#editing-the-deck-in-keynote) copies those edits into `talk.md`, and `--force` discards them. The build also refuses while Keynote has a document named `talk` or `talk.key` open, because the build finds its own document by that name. Before that check, the build closes `talk.key` in Keynote if Keynote has no unsaved changes to `talk.key` and `talk.key` is as the last build saved it. A deck that the last build opened and nobody edited therefore does not stop the next build.
+The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. [`md-to-key pull talk.md`](#editing-the-deck-in-keynote) copies those edits into `talk.md`, and `--force` discards them. The speaker may keep the deck open in Keynote while Keynote has no unsaved changes to it. The build then closes the deck before overwriting `talk.key`. While Keynote has unsaved changes to `talk.key`, the build asks for them to be saved first. The build also refuses while Keynote has another document named `talk` or `talk.key` open, because the build finds its own document by that name.
 
 | Command | Result |
 | --- | --- |
@@ -337,7 +337,7 @@ Positions keep the form of their scene line:
 
 pull lists the edits it cannot copy under `not carried over`. These include added or deleted shapes and slides, the text and style of inference rules, code captions, moved titles and body text, hand-edited arrows and marks, transitions, and styles that no kind has. pull reads the slides and not their layouts, so it neither copies nor lists an edit to a layout, such as a section label. An arrow or mark that nobody edited follows its boxes in the next build. When the list is empty, pull records `talk.key` as matching `talk.md`, so the next `md-to-key build talk.md` runs without `--force`. Otherwise, copy the listed edits by hand and build with `--force`.
 
-pull refuses when `talk.md` changed after the last build, because it writes into the talk as that build read it. It also refuses while Keynote has `talk.key` open. `--dry-run` prints the edits without writing `talk.md` or a stylesheet.
+pull refuses when `talk.md` changed after the last build, because it writes into the talk as that build read it. pull reads a deck that Keynote has open with no unsaved changes, and leaves the deck open. It refuses while Keynote has unsaved changes to `talk.key`, or another document named `talk` or `talk.key` open. `--dry-run` prints the edits without writing `talk.md` or a stylesheet.
 
 ## Tests
 

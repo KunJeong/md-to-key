@@ -1827,12 +1827,41 @@ def keynote_documents() -> list[str]:
     return [n for n in run_keynote(["osascript", "-e", script], 30).stdout.splitlines() if n]
 
 
-def check_closed(key: pathlib.Path, command: str):
-    """Exit if Keynote has a document open under the name of KEY or of KEY without its suffix."""
+def run_deck_script(key: pathlib.Path, operation: str, *args: str, command: str) -> str:
+    """Run OPERATION of open-deck.applescript on the document that Keynote has open from KEY, and return what the
+    script prints: "saved", "closed", "exported", or "" when Keynote has no document open from KEY. Exit if Keynote
+    has unsaved changes to that document or reports an error. COMMAND names the md-to-key command to run again."""
+    result = keynote_script("open-deck.applescript", str(key), operation, *args)
+    if result.returncode != 0:
+        sys.exit(f"Keynote failed on {key.name}: {result.stderr.strip()}")
+    if result.stdout.strip() == "unsaved":
+        sys.exit(f"Keynote has unsaved changes to {key.name}. Save them, then {command} again.")
+    return result.stdout.strip()
+
+
+def is_deck_open(key: pathlib.Path, *, command: str) -> bool:
+    """Whether Keynote has the document saved at KEY open. Exit if Keynote has unsaved changes to that document, or
+    another document open under the name of KEY or of KEY without its suffix. COMMAND names the md-to-key command to
+    run again."""
     # md-to-key finds the documents it opens by name, so another document with the same name must not be open.
-    clash = sorted(set(keynote_documents()) & {key.stem, key.name})
-    if clash:
-        sys.exit(f"Keynote has {clash[0]} open. Save and close it, then {command} again.")
+    names = [n for n in keynote_documents() if n in (key.stem, key.name)]
+    if not names:
+        return False
+    if not key.exists() or run_deck_script(key, "state", command=command) != "saved" or len(names) > 1:
+        sys.exit(f"Keynote has {names[0]} open. Save and close it, then {command} again.")
+    return True
+
+
+def close_deck(key: pathlib.Path, *, command: str) -> bool:
+    """Close the document that Keynote has open from KEY, and return whether Keynote had it open. Exit if Keynote has
+    unsaved changes to it."""
+    return run_deck_script(key, "close", command=command) == "closed"
+
+
+def export_deck(key: pathlib.Path, *, to: pathlib.Path, command: str):
+    """Export the document that Keynote has open from KEY as PowerPoint to TO, and leave it open. Exit if Keynote has
+    unsaved changes to it."""
+    run_deck_script(key, "export", str(to), command=command)
 
 
 def is_key_unchanged(out: Outputs) -> bool:
@@ -1840,22 +1869,9 @@ def is_key_unchanged(out: Outputs) -> bool:
     return out.key.exists() and out.record.exists() and out.record.read_text().strip() == digest(out.key)
 
 
-def close_unedited(out: Outputs):
-    """Close out.key in Keynote if Keynote has no unsaved changes to out.key and out.key is unchanged since the last
-    build."""
-    if not {out.key.stem, out.key.name} & set(keynote_documents()) or not is_key_unchanged(out):
-        return
-    closing = keynote_script("close-unedited.applescript", str(out.key), seconds=60)
-    if closing.returncode != 0:
-        sys.exit(f"Keynote could not close {out.key.name}: {closing.stderr.strip()}")
-    if closing.stdout.strip() == "closed":
-        print(f"closed {out.key.name} in Keynote, which had no edits")
-
-
-def check_overwrite(out: Outputs, *, force: bool):
-    """Exit if saving out.key would lose a document open in Keynote or edits made after the last build."""
-    check_closed(out.key, "build")
-    if force or not out.key.exists():
+def check_unedited(out: Outputs):
+    """Exit if out.key exists and either md-to-key did not save it or it changed after the last build."""
+    if not out.key.exists():
         return
     if not out.record.exists():
         sys.exit(f"{out.key} was not saved by md-to-key. Pass --force to overwrite it.")
@@ -1863,6 +1879,17 @@ def check_overwrite(out: Outputs, *, force: bool):
         talk = out.key.with_suffix(".md").name
         sys.exit(f"{out.key} changed after the last build. Run md-to-key pull {talk} to copy the edits into {talk}, "
                  "or pass --force to overwrite them.")
+
+
+def prepare_overwrite(out: Outputs, *, force: bool):
+    """Exit if saving out.key would lose edits made after the last build, unless FORCE is set, or would lose a document
+    open in Keynote. Close out.key in Keynote when Keynote has it open with no unsaved changes."""
+    if not force:
+        check_unedited(out)
+    if is_deck_open(out.key, command="build") and close_deck(out.key, command="build"):
+        print(f"closed {out.key.name} in Keynote, which had no unsaved changes")
+        if not force:
+            check_unedited(out)  # closing saves an edit made after the first check
 
 
 def open_in_keynote(path: pathlib.Path, *, front: bool = False) -> str:
@@ -1976,10 +2003,10 @@ def write_pptx(src: pathlib.Path, out: Outputs) -> Talk:
 def build(src: pathlib.Path, *, force: bool, open_deck: bool):
     out = outputs(src)
     source = digest(src)
-    # write_pptx exits on errors in the talk before close_unedited runs, so a failed build leaves the deck open.
+    # write_pptx exits on errors in the talk before prepare_overwrite closes the deck, so errors in the talk leave the
+    # deck open.
     talk = write_pptx(src, out)
-    close_unedited(out)
-    check_overwrite(out, force=force)
+    prepare_overwrite(out, force=force)
     save_with_keynote(out, talk.slides, talk.style)
     out.source_record.write_text(source + "\n")
     print("wrote", out.key)
