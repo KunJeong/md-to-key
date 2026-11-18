@@ -367,6 +367,7 @@ class Paragraph:
     start: int = 1  # first number of a numbered list
     number_style: str = "arabicPeriod"  # "arabicPeriod" for 1. and "arabicParenR" for 1)
     in_item: bool = False  # a paragraph without a marker inside a list item, indented to the item's text
+    after_blank: bool = False  # a list item that a blank line separates from the paragraph above it
 
 
 @dataclasses.dataclass
@@ -558,16 +559,20 @@ def columns(space: str) -> int:
 def parse_body(lines: list[str]) -> list[Paragraph]:
     """The paragraphs of the body written as LINES, the `>` lines of a slide. A blank line ends a paragraph, and
     each other line break stays a line break. `-`, `*`, `+`, `1.`, and `1)` start list items, which nest by
-    indentation. An indented paragraph after a blank line belongs to the list item above it."""
+    indentation. An indented paragraph after a blank line belongs to the list item above it. A list item after a
+    blank line takes the paragraph gap in place of the item gap."""
     paragraphs: list[Paragraph] = []
     open_items: list[int] = []  # indentation of the list item open at each level
     current: Paragraph | None = None
     starts: dict[int, int] = {}  # first number of the numbered list open at each level
+    blank = False
     for raw in lines:
         text = raw.strip()
         if not text:
             current = None
+            blank = bool(paragraphs)
             continue
+        after_blank, blank = blank, False
         parts = [re.sub(r"(\\| {2,})$", "", part.strip()) for part in re.split(r"<br\s*/?>", text)]
         indent = columns(re.match(r"[ \t]*", raw).group())
         m = LIST_ITEM.match(raw)
@@ -589,10 +594,10 @@ def parse_body(lines: list[str]) -> list[Paragraph]:
                 continues = previous is not None and (previous.level > level or (previous.level == level and same_list))
                 if not continues or level not in starts:
                     starts[level] = int(m.group("number"))
-                current = Paragraph(item_parts, level, "number", starts[level], style)
+                current = Paragraph(item_parts, level, "number", starts[level], style, after_blank=after_blank)
             else:
                 starts.pop(level, None)
-                current = Paragraph(item_parts, level, "bullet")
+                current = Paragraph(item_parts, level, "bullet", after_blank=after_blank)
             paragraphs.append(current)
         elif current is not None:
             current.lines += parts
@@ -815,7 +820,8 @@ def paragraph_margin(para: Paragraph, style: Style) -> float:
 def paragraph_gap(para: Paragraph, previous: Paragraph | None, style: Style) -> float:
     if previous is None:
         return 0
-    return style.body.item_gap if para.marker and (previous.marker or previous.in_item) else style.body.paragraph_gap
+    item_after_item = para.marker and not para.after_blank and (previous.marker or previous.in_item)
+    return style.body.item_gap if item_after_item else style.body.paragraph_gap
 
 
 def body_runs(para: Paragraph, style: Style) -> list[list[Run]]:

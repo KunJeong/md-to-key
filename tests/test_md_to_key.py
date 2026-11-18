@@ -192,6 +192,23 @@ class BodyTest(Build):
         italic = [r for r in paragraphs[1].iter(qn("a:rPr")) if r.get("i") == "1"]
         self.assertEqual(len(italic), 1)
 
+    def test_a_blank_line_before_a_list_item_gives_it_the_paragraph_gap(self):
+        prs = self.pptx("""
+            ## S
+
+            ### A **slide**
+
+            > - One
+            > - Two
+            >
+            > - Three
+
+            Script.
+            """)
+        paragraphs = shape(prs, 0, "body")._element.findall(".//" + qn("a:p"))
+        gaps = [p.find(qn("a:pPr")).find(qn("a:spcBef")).find(qn("a:spcPts")).get("val") for p in paragraphs]
+        self.assertEqual(gaps, ["0", "1200", "2400"])
+
     def test_a_slide_added_in_keynote_gets_only_the_styled_body_placeholder(self):
         prs = self.pptx(SCENE.format(scene='d box "Document" @200,300'))
         layout = prs.slide_layouts.get_by_name("Title & Bullets")
@@ -427,6 +444,40 @@ class PullEditsTest(unittest.TestCase):
                 tail.getparent().remove(tail)
 
         self.assertIn("a -- b", self.pull(original, original, mutate=drop_head).text)
+
+    def test_a_list_item_that_inherits_the_paragraph_gap_gets_a_blank_line(self):
+        original = """
+            ## S
+
+            ### A **slide**
+
+            > - One
+            > - Two
+
+            Script.
+            """
+
+        def inherit_master_gap(prs):
+            second = shape(prs, 0, "body")._element.findall(".//" + qn("a:p"))[1]
+            ppr = second.find(qn("a:pPr"))
+            ppr.remove(ppr.find(qn("a:spcBef")))
+
+        self.assertIn("> - One\n>\n> - Two\n", self.pull(original, original, mutate=inherit_master_gap).text)
+
+    def test_an_edited_list_item_keeps_the_blank_line_above_it(self):
+        original = """
+            ## S
+
+            ### A **slide**
+
+            > - One
+            >
+            > - Two
+
+            Script.
+            """
+        result = self.pull(original, original.replace("- Two", "- Second"))
+        self.assertIn("> - One\n>\n> - Second\n", result.text)
 
     def test_the_titles_and_bylines_of_the_cover_and_a_divider_come_back(self):
         original = """

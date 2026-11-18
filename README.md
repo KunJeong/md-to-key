@@ -111,6 +111,7 @@ The `>` lines of a slide are its body, which goes into the body placeholder of K
 | --- | --- |
 | a line break inside a paragraph | a line break, Shift-Return |
 | a blank `>` line | a new paragraph, Return |
+| a blank `>` line before a list item | the paragraph gap above the item, in place of the smaller gap between items |
 | `-`, `*`, or `+` and a space | a bullet |
 | `1.` or `1)` and a space | a number, counting on from the first item of the list |
 | an item indented under another item | the next list level |
@@ -292,7 +293,7 @@ The build names every shape after its source, such as `md-to-key object k1`, and
 | title text | the `### ` heading, with `**bold**` and the other markup |
 | divider title and the lines below it | the `## ` heading of its section and the divider's `>` lines |
 | cover title and byline | the `title` property and the cover's `>` lines |
-| body text, bullets, numbers, list levels, and line breaks | the `>` lines |
+| body text, bullets, numbers, list levels, line breaks, and the gaps above list items | the `>` lines |
 | presenter notes | the paragraphs of the script that changed |
 | code in a code panel | the lines of the code block |
 | table cells, rows, and highlighted cells | the Markdown table |

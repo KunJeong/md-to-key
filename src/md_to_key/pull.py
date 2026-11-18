@@ -207,6 +207,7 @@ class TextPara:
     start: int = 1
     margin: float = 0  # left margin of the text in points
     align: str | None = None
+    space_before: float | None = None  # space above the paragraph in points, None when the slide master sets it
 
 
 def rpr_values(rpr) -> dict:
@@ -253,6 +254,11 @@ def text_paras(tx_body) -> list[TextPara]:
         align = (ppr.get("algn") if ppr is not None else None) or (level_style.get("algn") if level_style is not None
                                                                    else None)
         para = TextPara([[]], level, align=align)
+        for source in (ppr, level_style):
+            space = source.find(qn("a:spcBef")) if source is not None else None
+            if space is not None and (points := space.find(qn("a:spcPts"))) is not None:
+                para.space_before = int(points.get("val", "0")) / 100
+                break
         if ppr is not None:
             para.margin = int(ppr.get("marL", "0")) / 12700
             if (char := ppr.find(qn("a:buChar"))) is not None and char.get("char"):
@@ -844,6 +850,13 @@ def byline_replacement(n: int, sl: Slide, pair, style: Style, names) -> Replacem
                        extra=rest)
 
 
+def has_paragraph_gap(para: TextPara, style: Style) -> bool:
+    """Whether the body paragraph PARA has the paragraph gap above it rather than the item gap. The slide master
+    gives every body paragraph the paragraph gap, so Keynote's export leaves it out."""
+    space = style.body.paragraph_gap if para.space_before is None else para.space_before
+    return space > (style.body.item_gap + style.body.paragraph_gap) / 2
+
+
 def body_markdown(paras: list[TextPara], style: Style, sources, names) -> list[str]:
     """`>` lines that md-to-key reads as PARAS."""
     out: list[str] = []
@@ -866,6 +879,8 @@ def body_markdown(paras: list[TextPara], style: Style, sources, names) -> list[s
             for k in [k for k in widths if k > para.level]:
                 del widths[k]
             lead = " " * indent
+            if previous is not None and has_paragraph_gap(para, style):
+                out.append("")
             out.append(lead + marker + texts[0])
             out += [lead + " " * len(marker) + t for t in texts[1:]]
         else:
@@ -886,8 +901,9 @@ def body_replacement(n: int, sl: Slide, pair, style: Style, names) -> Replacemen
         return None
     found = text_paras(pair.found_shapes[key]._element.find(qn("p:txBody")))
     built = text_paras(pair.built_shapes[key]._element.find(qn("p:txBody")))
-    signature = lambda paras: [(p.level, p.marker, p.number_style, round(p.margin), [
-        [dataclasses.replace(r, element=None) for r in line] for line in p.lines]) for p in paras]
+    signature = lambda paras: [(
+        p.level, p.marker, p.number_style, round(p.margin), k > 0 and has_paragraph_gap(p, style),
+        [[dataclasses.replace(r, element=None) for r in line] for line in p.lines]) for k, p in enumerate(paras)]
     if signature(found) == signature(built):
         return None
     sources = math_sources("\n".join(sl.body))
