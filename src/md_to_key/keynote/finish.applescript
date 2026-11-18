@@ -12,6 +12,9 @@ on run argv
 	tell application id "com.apple.Keynote"
 		set d to first document whose name is docName
 		try
+			-- An unsaved document that changes is auto-saved into Keynote's default folder, so the deck gets its file
+			-- before the first change.
+			save d in outKey
 			repeat with i in mm
 				set transition properties of slide (i as integer) of d to {transition effect:magic move, transition duration:1.0}
 			end repeat
@@ -21,7 +24,7 @@ on run argv
 					set header row count of t to 1
 				end repeat
 			end repeat
-			save d in outKey
+			save d
 		on error msg
 			close d saving no
 			error msg
