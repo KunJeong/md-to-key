@@ -2,9 +2,9 @@
 style: talk.style.toml
 ---
 
-# Pull
+## Pull
 
-## Pull copies **text** edits
+### Pull copies **text** edits
 
 > - First bullet
 > - Second bullet
@@ -22,7 +22,7 @@ The first paragraph of the script.
 
 The second paragraph of the script.
 
-## Shared scenes keep **their look**
+### Shared scenes keep **their look**
 
 ```scene
 ...
@@ -32,7 +32,7 @@ doc hi
 
 Script of slide two.
 
-## Code and **tables**
+### Code and **tables**
 
 ```python {#py @99,420 caption="Code"}
 def f(x):

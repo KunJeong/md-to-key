@@ -13,12 +13,14 @@ Source format, one file for the whole talk:
 
     ---
     title: "Name: rest of title"  front matter; a title adds a cover slide, and the content
-    style: talk.style.toml        before the first slide heading belongs to the cover; a style
+    style: talk.style.toml        before the first heading belongs to the cover; a style
     ---                           names a stylesheet read on top of style.toml
-    # Section                     footer label for the slides that follow
-    ## **Keyword** rest of title  one slide; **bold** marks the keyword
+    ## Section                    footer label for the slides that follow
+    ## Section {.divider}         the same, with a slide that shows the section's name and holds
+                                  the content up to the next heading
+    ### **Keyword** rest of title one slide; **bold** marks the keyword
     > - body text                 Markdown paragraphs and lists in the body placeholder; on the
-                                  cover, the byline
+                                  cover and on a divider, lines below the title
     | A | B |                     table below the body text
     ```scene ... ```              shapes and arrows, see SCENE below
     ```python {#id @x,y caption="PySpec" numbers}   code panel, highlighted
@@ -394,6 +396,12 @@ class Slide:
     continues: bool = False
     checkpoint: int | None = None  # planned elapsed seconds at the end of this slide
     cover: bool = False  # the title slide made from the front matter
+    divider: bool = False  # the slide of a section heading marked {.divider}
+
+    @property
+    def centered(self) -> bool:
+        """Whether the slide sets its title and its `>` lines as one block in the middle, as the cover does."""
+        return self.cover or self.divider
 
 
 # ---------------------------------------------------------------- parsing
@@ -404,6 +412,7 @@ TOK = re.compile(r'(?:[^\s"]*"(?:[^"\\]|\\.)*")+[^\s"]*|\S+')
 PROPERTY = re.compile(r"^([\w-]+):\s*(.*)$")
 HIGHLIGHT = re.compile(r"==(.+)==")
 TABLE_DELIMITER = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+SECTION_ATTRIBUTES = re.compile(r"\s\{([^{}]*)\}\s*$")  # after a space, so that a [text]{.color} span stays text
 
 
 def parse_front_matter(lines: list[str]) -> tuple[dict[str, str], int]:
@@ -423,29 +432,63 @@ def parse_front_matter(lines: list[str]) -> tuple[dict[str, str], int]:
     return props, end + 1
 
 
-def parse(src: str) -> list[Slide]:
+def parse_section(heading: str, line: int, errors: list[str]) -> tuple[str, bool]:
+    """The name of the section whose heading text is HEADING, and whether the heading asks for a divider slide with
+    {.divider}. ERRORS gets the attributes that sections do not have."""
+    m = SECTION_ATTRIBUTES.search(heading)
+    if not m:
+        return heading.strip(), False
+    attributes = m.group(1).split()
+    errors += [f"line {line}: a section heading takes {{.divider}} and no other attribute, so {a!r} is unknown"
+               for a in attributes if a != ".divider"]
+    return heading[:m.start()].strip(), ".divider" in attributes
+
+
+def parse(src: str, errors: list[str]) -> list[Slide]:
+    """The slides of the talk SRC. ERRORS gets each level-1 heading, each unknown section attribute, and the first
+    line of text under each section heading that has no slide of its own."""
     slides: list[Slide] = []
     section = ""
     lines = src.split("\n")  # pull numbers lines the same way, and splitlines also breaks at characters such as \x1d
     props, i = parse_front_matter(lines)
+    current = None  # the slide that the text read next belongs to
     if props.get("title"):
-        slides.append(Slide(props["title"], "", 1, cover=True))
+        current = Slide(props["title"], "", 1, cover=True)
+        slides.append(current)
+    homeless = False  # whether the text read next sits under a section heading without a divider slide
     while i < len(lines):
         ln = lines[i]
-        if ln.startswith("## "):
-            slides.append(Slide(ln[3:].strip(), section, i + 1))
+        if ln.startswith("### "):
+            current = Slide(ln[4:].strip(), section, i + 1)
+            slides.append(current)
+            homeless = False
+        elif ln.startswith("## "):
+            section, divider = parse_section(ln[3:], i + 1, errors)
+            current = Slide(section, section, i + 1, divider=True) if divider else None
+            slides += [current] if current else []
+            homeless = not divider
         elif ln.startswith("# "):
-            section = ln[2:].strip()
-        elif not slides:
-            pass
+            errors.append(f"line {i + 1}: {ln.strip()!r} is a level-1 heading. A section takes '## ' and a slide "
+                          "takes '### '.")
+        elif ln.strip().startswith("<!--"):
+            if current and (t := CHECKPOINT.search(ln)):
+                current.checkpoint = int(t.group(1) or 0) * 60 + int(t.group(2) or 0)
+            while "-->" not in lines[i]:
+                i += 1
+        elif current is None:
+            if homeless and ln.strip():
+                errors.append(f"line {i + 1}: the text under section {section!r} belongs to no slide. Put it under "
+                              "a '### ' slide heading, or end the section heading with {.divider} to give the "
+                              "section a slide.")
+                homeless = False
         elif ln.startswith(">"):
-            slides[-1].body.append(re.sub(r"^ ", "", ln[1:]).rstrip())
-            slides[-1].body_lines.append(i + 1)
+            current.body.append(re.sub(r"^ ", "", ln[1:]).rstrip())
+            current.body_lines.append(i + 1)
         elif ln.startswith("|") and i + 1 < len(lines) and TABLE_DELIMITER.match(lines[i + 1]):
             j = i + 2
             while j < len(lines) and lines[j].startswith("|"):
                 j += 1
-            slides[-1].tables.append(dataclasses.replace(parse_table(lines[i:j]), lines=(i + 1, j)))
+            current.tables.append(dataclasses.replace(parse_table(lines[i:j]), lines=(i + 1, j)))
             i = j - 1
         elif m := FENCE.match(ln):
             j = i + 1
@@ -453,20 +496,15 @@ def parse(src: str) -> list[Slide]:
                 j += 1
             block = lines[i + 1:j]
             if m.group(1) == "scene":
-                slides[-1].scene += [(i + 2 + k, text) for k, text in enumerate(block)]
+                current.scene += [(i + 2 + k, text) for k, text in enumerate(block)]
             else:
                 code = parse_code(m.group(1) or "text", m.group(2) or "{}", block, i + 1)
                 code.end = j + 1
-                slides[-1].codes.append(code)
+                current.codes.append(code)
             i = j
-        elif ln.strip().startswith("<!--"):
-            if t := CHECKPOINT.search(ln):
-                slides[-1].checkpoint = int(t.group(1) or 0) * 60 + int(t.group(2) or 0)
-            while "-->" not in lines[i]:
-                i += 1
         else:
-            slides[-1].notes.append(ln)
-            slides[-1].note_lines.append(i + 1)
+            current.notes.append(ln)
+            current.note_lines.append(i + 1)
         i += 1
     return slides
 
@@ -1518,7 +1556,7 @@ def add_layout(prs, source, name: str):
 
 
 def add_layouts(prs, slides: list[Slide], style: Style) -> dict:
-    """The layout of each slide of SLIDES, keyed by "cover" or the name of a section. A section's layout
+    """The layout of each slide of SLIDES, keyed by "cover", "divider", or the name of a section. A section's layout
     carries the section's label, so a slide added in Keynote after a slide of the section shows the label too."""
     blank = prs.slide_layouts.get_by_name("Blank")
     bullets = prs.slide_layouts.get_by_name("Title & Bullets")
@@ -1531,9 +1569,9 @@ def add_layouts(prs, slides: list[Slide], style: Style) -> dict:
     cover._element.set("showMasterSp", "0")
     # Keynote shows the slide number on every slide, the cover included, once a document shows slide numbers.
     set_text_color(slide_number(cover._element), "FFFFFF", alpha=0)
-    layouts = {"": bullets, "cover": cover}
+    layouts = {"": bullets, "cover": cover, "divider": add_layout(prs, blank, "Divider")}
     fs = style.footer
-    for section in dict.fromkeys(sl.section for sl in slides if sl.section and not sl.cover):
+    for section in dict.fromkeys(sl.section for sl in slides if sl.section and not sl.centered):
         layout = add_layout(prs, bullets, "".join(r.text for r in parse_inline(section, "regular", "000000", style)))
         named(on_layout(layout), "section", add_text, style.slide.margin, fs.y, 900, 60,
               [parse_inline(section, "bold", fs.section_color, style)], fs.section_size, fs.section_pitch, style)
@@ -1553,8 +1591,8 @@ def add_slide_number(s, n: int):
 
 
 def make_deck(slides: list[Slide], style: Style) -> Presentation:
-    """The deck of SLIDES. The cover sets its title in the middle of the slide. Every other slide takes the layout of
-    its section, with its body, when it has one, in the body placeholder."""
+    """The deck of SLIDES. The cover and section dividers set their title in the middle of the slide. Every other
+    slide takes the layout of its section, with its body, when it has one, in the body placeholder."""
     prs = Presentation(str(TEMPLATE))
     for sid in list(prs.slides._sldIdLst):
         prs.part.drop_rel(sid.rId)
@@ -1563,15 +1601,15 @@ def make_deck(slides: list[Slide], style: Style) -> Presentation:
     add_page_number(prs, len(slides), style)
     layouts = add_layouts(prs, slides, style)
     for n, sl in enumerate(slides, 1):
-        s = prs.slides.add_slide(layouts["cover" if sl.cover else sl.section])
+        s = prs.slides.add_slide(layouts["cover" if sl.cover else "divider" if sl.divider else sl.section])
         for ph in list(s.placeholders):
             fmt = ph.placeholder_format
-            if not sl.cover and sl.body and fmt.type == PP_PLACEHOLDER.BODY and fmt.idx == 1:
+            if not sl.centered and sl.body and fmt.type == PP_PLACEHOLDER.BODY and fmt.idx == 1:
                 set_body(ph, sl, style)
                 ph.name = "md-to-key body"
             else:
                 ph._element.getparent().remove(ph._element)
-        named(s, f"slide {n}", add_cover if sl.cover else add_title, sl, style)
+        named(s, f"slide {n}", add_cover if sl.centered else add_title, sl, style)
         for k, t in enumerate(sl.tables):
             named(s, f"table {k}", add_table, t, style)
         for k, c in enumerate(sl.codes):
@@ -1620,7 +1658,7 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
     width, margin, bottom = style.slide.width, style.slide.margin, style.slide.content_bottom
     ink = style.colors["ink"]
     for n, sl in enumerate(slides, 1):
-        paragraphs = [] if sl.cover else parse_body(sl.body)
+        paragraphs = [] if sl.centered else parse_body(sl.body)
         words = sum(len(re.sub(r"[*`]", "", line).split()) for para in paragraphs for line in para.lines)
         rows = sum(wrapped_lines(runs, style.body.size, body_width(style) - paragraph_margin(para, style), style)
                    for para in paragraphs for runs in body_runs(para, style))
@@ -1631,7 +1669,7 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
         title_runs = parse_inline(sl.title, "regular", ink, style)
         title_w = (runs_width(title_runs, style.title.size, style)
                    + title_tracking(style) * sum(len(r.text) for r in title_runs))
-        if title_w > width - 2 * margin and not sl.cover:
+        if title_w > width - 2 * margin and not sl.centered:
             out.append(f"slide {n}: title is {title_w:.0f} pt wide and wraps; the limit is {width - 2 * margin}")
         texts = slide_texts(sl, style)
         for cls in sorted({c for t in texts for c in span_classes(t)} - set(style.colors) - set(style.kinds)):
@@ -1800,8 +1838,8 @@ def load(text: str, folder: pathlib.Path) -> Talk:
     read on top of the house style. Raises StyleError when a stylesheet cannot be read."""
     props, _ = parse_front_matter(text.splitlines())
     style = load_style(folder / props["style"] if props.get("style") else None)
-    slides = parse(text)
     errs: list[str] = []
+    slides = parse(text, errs)
     prev = None
     for s in slides:
         apply_scene(s, prev, style, errs)
@@ -1934,7 +1972,11 @@ def run(args, talk: pathlib.Path | None):
         for m in loaded.errors + lint(loaded.slides, loaded.style):
             print(m)
     elif args.command == "time":
-        timing(parse(talk.read_text()), args.wpm)
+        errors: list[str] = []
+        slides = parse(talk.read_text(), errors)
+        if errors:
+            sys.exit("\n".join(f"error: {e}" for e in errors))
+        timing(slides, args.wpm)
     elif args.command == "notes-export":
         notes_export(args.doc)
     elif args.command == "notes-import":

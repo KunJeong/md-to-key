@@ -790,44 +790,58 @@ def apply_replacements(lines: list[str], replacements: list[Replacement]) -> Non
         lines[first - 1:last] = new
 
 
+def read_text(deck: dict, key) -> list | None:
+    """The text lines of shape KEY in DECK, the shapes of one slide by name, or None when DECK lacks the shape."""
+    return text_lines(text_paras(deck[key]._element.find(qn("p:txBody")))) if key in deck else None
+
+
+def centered_title(lines: list) -> str:
+    """The title of a cover or a divider whose text lines are LINES, which the build sets on several lines and in
+    bold throughout."""
+    return " ".join(plain_text([line]).strip() for line in lines)
+
+
 def title_replacement(n: int, sl: Slide, pair, style: Style, names) -> Replacement | None:
+    """The heading of SL with the title edited in Keynote. The cover's title is in the front matter instead."""
     key = (f"md-to-key slide {n + 1}", 0)
-    if sl.cover or key not in pair.found_shapes or key not in pair.built_shapes:
+    found, built = read_text(pair.found_shapes, key), read_text(pair.built_shapes, key)
+    if sl.cover or found is None or built is None or same_text(found, built):
         return None
-    found = text_lines(text_paras(pair.found_shapes[key]._element.find(qn("p:txBody"))))
-    built = text_lines(text_paras(pair.built_shapes[key]._element.find(qn("p:txBody"))))
-    if same_text(found, built):
-        return None
-    title = markup(found, base_face="regular", base_color=style.title.color, mono=False, style=style,
-                   sources=math_sources(sl.title), names=names, separator=" ")
-    return Replacement(sl.line, sl.line, [f"## {title}"], f"slide {n + 1:<3} title   -> {title}   line {sl.line}")
+    if sl.divider:
+        title = centered_title(found)
+        heading = f"## {title} {{.divider}}"
+    else:
+        title = markup(found, base_face="regular", base_color=style.title.color, mono=False, style=style,
+                       sources=math_sources(sl.title), names=names, separator=" ")
+        heading = f"### {title}"
+    return Replacement(sl.line, sl.line, [heading], f"slide {n + 1:<3} title   -> {title}   line {sl.line}")
 
 
-def cover_replacements(sl: Slide, pair, style: Style, names, lines: list[str]) -> list[Replacement]:
-    """Replacements that write an edited cover title into the front matter of LINES and an edited byline into the
-    cover's `>` lines."""
-    out = []
-    shapes = [k for k in pair.built_shapes if k[0] == "md-to-key slide 1"]
-    read = lambda deck, key: text_lines(text_paras(deck[key]._element.find(qn("p:txBody")))) if key in deck else None
-    title_key = shapes[0] if shapes else None
-    found, built = read(pair.found_shapes, title_key), read(pair.built_shapes, title_key)
+def cover_replacement(sl: Slide, pair, lines: list[str]) -> Replacement | None:
+    """The `title` property in the front matter of LINES with the cover title edited in Keynote."""
+    key = ("md-to-key slide 1", 0)
+    found, built = read_text(pair.found_shapes, key), read_text(pair.built_shapes, key)
     end = next((k for k in range(1, len(lines)) if lines[k].strip() == "---"), 0)
     at = next((k + 1 for k in range(1, end) if re.match(r"title:", lines[k])), None)
-    if found is not None and built is not None and not same_text(found, built) and at:
-        title = " ".join(plain_text([line]).strip() for line in found)
-        mark = "'" if '"' in title else '"'  # the front matter strips matching quotes and reads no escapes
-        out.append(Replacement(at, at, [f"title: {mark}{title}{mark}"],
-                               f"slide 1   cover   -> {title}   line {at}"))
-    if len(shapes) > 1 and sl.body_lines:
-        found, built = read(pair.found_shapes, shapes[1]), read(pair.built_shapes, shapes[1])
-        if found is not None and built is not None and not same_text(found, built):
-            byline = [markup([line], base_face="regular", base_color=style.body.color, mono=False, style=style,
-                             sources=math_sources("\n".join(sl.body)), names=names) for line in found]
-            first, *rest = sl.body_lines
-            out.append(Replacement(first, first, [f"> {b}" for b in byline],
-                                   f"slide 1   byline  {len(sl.body_lines)} lines -> {len(byline)} lines   line {first}",
-                                   extra=rest))
-    return out
+    if found is None or built is None or same_text(found, built) or not at:
+        return None
+    title = centered_title(found)
+    mark = "'" if '"' in title else '"'  # the front matter strips matching quotes and reads no escapes
+    return Replacement(at, at, [f"title: {mark}{title}{mark}"], f"slide 1   cover   -> {title}   line {at}")
+
+
+def byline_replacement(n: int, sl: Slide, pair, style: Style, names) -> Replacement | None:
+    """The `>` lines of SL, the cover or a divider, with the lines below its title edited in Keynote."""
+    key = (f"md-to-key slide {n + 1}", 1)
+    found, built = read_text(pair.found_shapes, key), read_text(pair.built_shapes, key)
+    if not sl.centered or not sl.body_lines or found is None or built is None or same_text(found, built):
+        return None
+    byline = [markup([line], base_face="regular", base_color=style.body.color, mono=False, style=style,
+                     sources=math_sources("\n".join(sl.body)), names=names) for line in found]
+    first, *rest = sl.body_lines
+    return Replacement(first, first, [f"> {b}" for b in byline],
+                       f"slide {n + 1:<3} byline  {len(sl.body_lines)} lines -> {len(byline)} lines   line {first}",
+                       extra=rest)
 
 
 def body_markdown(paras: list[TextPara], style: Style, sources, names) -> list[str]:
@@ -1407,9 +1421,9 @@ def pull_edits(text: str, folder: pathlib.Path, baseline, edited, *, ask: Ask | 
     replacements: list[Replacement] = []
     for n, pair in sorted(pairs.items()):
         sl = talk0.slides[n]
-        if sl.cover:
-            replacements += cover_replacements(sl, pair, style, names, lines)
-        replacements += [r for r in (title_replacement(n, sl, pair, style, names),
+        replacements += [r for r in (cover_replacement(sl, pair, lines) if sl.cover else None,
+                                     title_replacement(n, sl, pair, style, names),
+                                     byline_replacement(n, sl, pair, style, names),
                                      body_replacement(n, sl, pair, style, names)) if r]
         replacements += [r for k, c in enumerate(sl.codes) if (r := code_replacement(n, sl, k, c, pair))]
         replacements += [r for k, t in enumerate(sl.tables)

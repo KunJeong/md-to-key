@@ -54,9 +54,9 @@ The build refuses to overwrite `talk.key` if it changed after the last build, wh
 ## Source format
 
 ````markdown
-# Motivation                                   footer label for the slides below
+## Motivation                                  footer label for the slides below
 
-## **Client diversity** limits impact of single failure
+### **Client diversity** limits impact of single failure
 > Independent implementations of the same rules
 
 ```scene
@@ -70,9 +70,25 @@ Everything that is not a heading, a `>` line, or a fenced block is the script.
 
 Folding the fenced blocks in the editor leaves the titles and the script, which reads as the talk from start to end. [examples/spectrum.md](examples/spectrum.md) is a complete talk.
 
-### Footer
+### Sections and slide numbers
+
+A `## ` heading starts a section, and a `### ` heading starts a slide. A level-1 heading stops the build, and so does text under a section heading that has no slide of its own.
 
 The name of a section is the footer label of its slides. The build gives each section a slide layout named after it, and the layout carries the label. A slide added in Keynote takes the layout of the selected slide, so it shows the label of its section too.
+
+A section heading that ends with `{.divider}` also adds a divider slide, which shows the section's name in bold in the middle of the slide:
+
+```markdown
+## Backups {.divider}
+
+> Slides for questions
+
+The script of the divider.
+
+### **First** backup slide
+```
+
+The `>` lines and the script between the section heading and the first slide belong to the divider, and the `>` lines go below the name. A divider has no footer label.
 
 The page number is Keynote's own slide number, so Keynote renumbers the slides when one is added, moved, or deleted. Keynote has no field for the number of slides, so the count after the slash is text on the slide master that each build rewrites. A slide added in Keynote shows the old count until the next build. The cover has no page number.
 
@@ -205,7 +221,7 @@ title: "SpecTrum: Specification-Guided Differential Fuzzing for Ethereum Consens
 The script for the cover.
 ```
 
-A `title` property in the front matter adds a cover slide before the first slide. The part of the title up to the first colon gets its own gray line, and the rest wraps in black. The `>` lines and the script before the first slide heading belong to the cover, and the `>` lines form the byline. The cover has no footer and no page number. Other properties, such as Obsidian's `tags`, are ignored.
+A `title` property in the front matter adds a cover slide before the first slide. The part of the title up to the first colon gets its own gray line, and the rest wraps in black. The `>` lines and the script before the first heading belong to the cover, and the `>` lines form the byline. The cover has no footer and no page number. Other properties, such as Obsidian's `tags`, are ignored.
 
 ### Tables
 
@@ -273,7 +289,8 @@ The build names every shape after its source, such as `md-to-key object k1`, and
 
 | Edit in Keynote | Change in the talk |
 | --- | --- |
-| title text | the `## ` heading, with `**bold**` and the other markup |
+| title text | the `### ` heading, with `**bold**` and the other markup |
+| divider title and the lines below it | the `## ` heading of its section and the divider's `>` lines |
 | cover title and byline | the `title` property and the cover's `>` lines |
 | body text, bullets, numbers, list levels, and line breaks | the `>` lines |
 | presenter notes | the paragraphs of the script that changed |

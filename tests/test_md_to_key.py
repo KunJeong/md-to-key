@@ -60,9 +60,9 @@ def box(s) -> tuple[float, float, float, float]:
 
 
 SCENE = """
-    # S
+    ## S
 
-    ## A **slide**
+    ### A **slide**
 
     ```scene
     {scene}
@@ -81,9 +81,9 @@ class LayoutTest(Build):
 
 
 CODE = """
-    # S
+    ## S
 
-    ## A **slide**
+    ### A **slide**
 
     ```spectec {{#r @99,240{attrs}}}
     relation Eval: exp ==> nat
@@ -167,9 +167,9 @@ class StylesheetTest(Build):
 class BodyTest(Build):
     def test_lists_paragraphs_and_line_breaks_go_into_the_body_placeholder(self):
         prs = self.pptx("""
-            # S
+            ## S
 
-            ## A **slide**
+            ### A **slide**
 
             > Plain line one
             > plain line two
@@ -203,9 +203,9 @@ class BodyTest(Build):
 class MathTest(Build):
     def test_inline_math_becomes_office_math_and_table_math_becomes_text(self):
         prs = self.pptx("""
-            # S
+            ## S
 
-            ## The fraction $\\frac{a}{b}$
+            ### The fraction $\\frac{a}{b}$
 
             | Rule | Premise |
             | --- | --- |
@@ -291,7 +291,7 @@ class PullTest(unittest.TestCase):
                                      Presentation(str(source / "edited.pptx")), ask=lambda q: answers.pop(0),
                                      stylesheet=folder / "talk.style.toml")
         self.assertEqual(result.leftovers, [])
-        for line in ['## Pull copies **every** edit', '> - Third bullet', 'doc box "Spec **document**"',
+        for line in ['### Pull copies **every** edit', '> - Third bullet', 'doc box "Spec **document**"',
                      'impl teal-box "Implementation" @1150,500', 'doc -> impl hi', 'x=\\frac{a+1}{b}',
                      'The second paragraph, rewritten in Keynote.', '    return x * 2', '| ==Random== | 13 |']:
             self.assertIn(line, result.text)
@@ -371,9 +371,9 @@ class PullEditsTest(unittest.TestCase):
 
     def test_an_arrow_restyled_on_one_slide_keeps_its_style_on_the_next(self):
         original = """
-            # S
+            ## S
 
-            ## One
+            ### One
 
             ```scene
             a box "A" @200,300 300x100
@@ -383,7 +383,7 @@ class PullEditsTest(unittest.TestCase):
 
             Script.
 
-            ## Two
+            ### Two
 
             ```scene
             ...
@@ -399,9 +399,9 @@ class PullEditsTest(unittest.TestCase):
 
     def test_restyling_one_arrow_of_a_fan_out_keeps_the_others_route(self):
         original = """
-            # S
+            ## S
 
-            ## One
+            ### One
 
             ```scene
             a box "A" @100,400 200x100
@@ -428,7 +428,7 @@ class PullEditsTest(unittest.TestCase):
 
         self.assertIn("a -- b", self.pull(original, original, mutate=drop_head).text)
 
-    def test_the_cover_title_and_byline_come_back(self):
+    def test_the_titles_and_bylines_of_the_cover_and_a_divider_come_back(self):
         original = """
             ---
             title: "Name: A talk"
@@ -438,23 +438,34 @@ class PullEditsTest(unittest.TestCase):
 
             Cover script.
 
-            # Section
+            ## Section {.divider}
 
-            ## One
+            > Part one
+
+            Divider script.
+
+            ### One
 
             Script.
             """
-        edited = original.replace("A talk", "A better talk").replace("Author One", "Author Two")
+        edited = (original.replace("A talk", "A better talk").replace("Author One", "Author Two")
+                  .replace("## Section", "## Renamed").replace("Part one", "Part 1"))
         result = self.pull(original, edited)
-        self.assertIn('title: "Name: A better talk"', result.text)
-        self.assertIn("> Author Two", result.text)
+        for line in ['title: "Name: A better talk"', "> Author Two", "## Renamed {.divider}", "> Part 1"]:
+            self.assertIn(line, result.text)
+        self.assertNotIn("## Section", result.text)
         self.assertEqual(result.leftovers, [])
+
+    def test_an_edit_lands_on_its_line_after_a_character_that_splitlines_breaks_at(self):
+        original = "## S\n\n### One\n\nScript with a \x1d in it.\n\n### Two\n\nScript two.\n"
+        result = self.pull(original, original.replace("### Two", "### Two renamed"))
+        self.assertEqual(result.text, original.replace("### Two", "### Two renamed"))
 
     def test_cells_the_speaker_left_alone_keep_their_source(self):
         original = """
-            # S
+            ## S
 
-            ## One
+            ### One
 
             | Rule | Premise |
             | --- | --- |
@@ -480,50 +491,65 @@ class PullEditsTest(unittest.TestCase):
         self.assertIn('a box "Alpha" @200,300\n', self.pull(bold, plain).text)
 
     def test_a_paragraph_added_at_the_end_of_a_script_stays_on_its_slide(self):
-        original = "# S\n\n## One\n\nScript one.\n## Two\n\nScript two.\n"
-        edited = original.replace("Script one.\n", "Script one.\n\nAdded.\n").replace("## Two", "## Two renamed")
+        original = "## S\n\n### One\n\nScript one.\n### Two\n\nScript two.\n"
+        edited = original.replace("Script one.\n", "Script one.\n\nAdded.\n").replace("### Two", "### Two renamed")
         slides = talk.load(self.pull(original, edited).text, pathlib.Path(".")).slides
         self.assertEqual([(sl.title, [n for n in sl.notes if n.strip()]) for sl in slides],
                          [("One", ["Script one.", "Added."]), ("Two renamed", ["Script two."])])
 
-    def test_an_edit_lands_on_its_line_after_a_character_that_splitlines_breaks_at(self):
-        original = "# S\n\n## One\n\nScript with a \x1d in it.\n\n## Two\n\nScript two.\n"
-        result = self.pull(original, original.replace("## Two", "## Two renamed"))
-        self.assertEqual(result.text, original.replace("## Two", "## Two renamed"))
 
-
-class FooterTest(Build):
+class SectionTest(Build):
     TALK = """
         ---
         title: "A talk"
         ---
 
-        # Motivation [now]{.coral}
+        ## Motivation [now]{.coral}
 
-        ## One
+        ### One
 
         Script one.
 
-        # Backups
+        ## Backups {.divider}
 
-        ## Two
+        > Extra slides
+
+        Divider script.
+
+        ### Two
 
         Script two.
         """
 
+    def test_a_section_labels_its_slides_and_a_divider_section_gets_a_slide(self):
+        errors = []
+        slides = talk.parse(textwrap.dedent(self.TALK).lstrip(), errors)
+        self.assertEqual(errors, [])
+        self.assertEqual([(sl.title, sl.section, sl.cover, sl.divider) for sl in slides],
+                         [("A talk", "", True, False), ("One", "Motivation [now]{.coral}", False, False),
+                          ("Backups", "Backups", False, True), ("Two", "Backups", False, False)])
+        self.assertEqual(slides[2].body, ["Extra slides"])
+        self.assertEqual([n for n in slides[2].notes if n.strip()], ["Divider script."])
+
+    def test_text_outside_every_slide_and_unknown_headings_are_errors(self):
+        errors = []
+        talk.parse("# Talk\n\n## Motivation {.hidden}\n\nLost script.\n\n<!-- 1m -->\n\n### One\n", errors)
+        self.assertEqual([e.split(":")[0] for e in errors], ["line 1", "line 3", "line 5"])
+        self.assertIn("'.hidden'", errors[1])
+
     def test_each_section_has_a_layout_with_its_label(self):
         prs = self.pptx(self.TALK)
         layouts = [s.slide_layout.name for s in prs.slides]
-        self.assertEqual(layouts, ["Cover", "Motivation now", "Backups"])
+        self.assertEqual(layouts, ["Cover", "Motivation now", "Divider", "Backups"])
         label = next(s for s in prs.slides[1].slide_layout.shapes if s.name == "md-to-key section")
         self.assertEqual(label.text_frame.text, "Motivation now")
 
     def test_every_slide_but_the_cover_has_keynotes_slide_number(self):
         prs = self.pptx(self.TALK)
         numbers = [[f.get("type") for f in s._element.iter(qn("a:fld"))] for s in prs.slides]
-        self.assertEqual(numbers, [[], ["slidenum"], ["slidenum"]])
+        self.assertEqual(numbers, [[], ["slidenum"], ["slidenum"], ["slidenum"]])
         count = next(s for s in prs.slide_master.shapes if s.name == "md-to-key page count")
-        self.assertEqual(count.text_frame.text, " / 3")
+        self.assertEqual(count.text_frame.text, " / 4")
         cover = prs.slides[0].slide_layout
         self.assertEqual(cover._element.get("showMasterSp"), "0")
         self.assertEqual(talk.slide_number(cover._element).find(".//" + qn("a:alpha")).get("val"), "0")
@@ -531,7 +557,7 @@ class FooterTest(Build):
 
 class ParserTest(Build):
     def test_a_numbered_line_inside_a_paragraph_stays_text(self):
-        prs = self.pptx("# S\n\n## A **slide**\n\n> Released in\n> 2024. Then more\n\nScript.\n")
+        prs = self.pptx("## S\n\n### A **slide**\n\n> Released in\n> 2024. Then more\n\nScript.\n")
         body = shape(prs, 0, "body")._element
         self.assertEqual(len(body.findall(".//" + qn("a:p"))), 1)
         self.assertIsNone(body.find(".//" + qn("a:buAutoNum")))
