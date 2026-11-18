@@ -24,6 +24,36 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 - Highlight code with `mark on=ID match="..."`, or whole lines with `mark on=ID line=N-M`, never with a hand-placed rectangle.
 - Write math as LaTeX: `$...$` inside text, and a `math` object for a display equation in a diagram. Write an inference rule or a derivation as a `math` object with mathpartir's `\inferrule[name]{premises}{conclusion}`, with `\and` between premises.
 
+## Editing while the speaker types
+
+The speaker may keep typing in `TALK.md` in Obsidian while you work. Obsidian saves the speaker's typing every few seconds, so an edit written straight into `TALK.md` can be overwritten, or can fail because the file changed after you read it. Never edit `TALK.md` directly, and never ask the speaker to stop typing. Edit a hidden copy, and merge the copy into the speaker's text at the end:
+
+1. Before the first edit, copy the talk twice in its own folder. Obsidian does not list files whose names start with a dot, and a copy in the talk's folder keeps the path of the talk's stylesheet valid.
+
+   ```bash
+   cp TALK.md .TALK.base.md
+   cp TALK.md .TALK.agent.md
+   ```
+
+2. Make every edit in `.TALK.agent.md`. Check it with the steps under [After every change](#after-every-change), run on `.TALK.agent.md`, and build it with `md-to-key build --no-open .TALK.agent.md` so that its deck stays closed.
+3. Merge your edits into a snapshot of the speaker's current text:
+
+   ```bash
+   cp TALK.md .TALK.speaker.md
+   git merge-file -p .TALK.speaker.md .TALK.base.md .TALK.agent.md > .TALK.merged.md
+   ```
+
+   - Exit code 0 means the merge is clean. Replace the talk only if the speaker saved nothing since the snapshot, and otherwise run step 3 again:
+
+     ```bash
+     cmp -s TALK.md .TALK.speaker.md && cp .TALK.merged.md TALK.md
+     ```
+
+   - A positive exit code is the number of places where the speaker and you changed the same lines, which `.TALK.merged.md` marks with `<<<<<<<` and `>>>>>>>`. Leave `TALK.md` alone. Show the speaker each conflict, and ask which text to keep. Write the chosen text in place of each marked conflict in `.TALK.merged.md`, then run `mv .TALK.merged.md .TALK.agent.md` and `mv .TALK.speaker.md .TALK.base.md`, and run step 3 again.
+
+4. Build `TALK.md`, and check it as under [After every change](#after-every-change).
+5. Delete the copies and the build of your copy: `.TALK.base.md`, `.TALK.agent.md`, `.TALK.speaker.md`, `.TALK.merged.md`, `.TALK.agent.key`, and `.md-to-key/.TALK.agent/`.
+
 ## After every change
 
 1. Run `md-to-key build TALK.md` and fix every `error:` line.
