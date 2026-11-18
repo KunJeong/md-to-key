@@ -32,6 +32,6 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 
 The build refuses to overwrite `TALK.key` when the speaker edited it after the last build. Tell the speaker, and ask whether to copy those edits into the talk file or to discard them. To copy them, run `md-to-key pull TALK.md`, which writes edited text, styles, moves, and resizes into the talk. pull asks for the name of a new kind only in a terminal, so from an agent it lists a style that no kind has under `not carried over`. Show the speaker each edit listed there, and ask whether to add a kind for a new style. Copy the edits the speaker keeps into the talk file by hand. Pass `--force` only after every listed edit is copied or the speaker chose to discard it.
 
-The build and pull also refuse while Keynote has a document named `TALK` or `TALK.key` open. Ask the speaker to close it. Never close or save a Keynote document that the build did not open.
+A build opens `TALK.key` in Keynote as its last step. The next build closes the deck again if the speaker has not edited the deck. The build refuses while Keynote has `TALK.key` open with edits, or another document named `TALK` or `TALK.key`. pull refuses while Keynote has any document with those names open. Ask the speaker to close the document. Never close or save `TALK.key` yourself. Never close or save another Keynote document that the build did not open.
 
 Keynote stops rendering while the screen is locked, and a build then stops with a message that says so. Ask the speaker to unlock the screen.

@@ -40,7 +40,9 @@ talk.key                    the deck
 
 Obsidian does not list folders whose names start with a dot, so a vault shows only the talk and its deck.
 
-The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. [`md-to-key pull talk.md`](#editing-the-deck-in-keynote) copies those edits into `talk.md`, and `--force` discards them. The build also refuses while Keynote has a document named `talk` or `talk.key` open, because the build finds its own document by that name.
+When the files are written, the build opens `talk.key` in Keynote. `--no-open` leaves the deck closed.
+
+The build refuses to overwrite `talk.key` if it changed after the last build, which means someone edited the deck by hand. [`md-to-key pull talk.md`](#editing-the-deck-in-keynote) copies those edits into `talk.md`, and `--force` discards them. The build also refuses while Keynote has a document named `talk` or `talk.key` open, because the build finds its own document by that name. Before that check, the build closes `talk.key` in Keynote if Keynote has no unsaved changes to `talk.key` and `talk.key` is as the last build saved it. A deck that the last build opened and nobody edited therefore does not stop the next build.
 
 | Command | Result |
 | --- | --- |

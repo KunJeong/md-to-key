@@ -1774,6 +1774,18 @@ def is_key_unchanged(out: Outputs) -> bool:
     return out.key.exists() and out.record.exists() and out.record.read_text().strip() == digest(out.key)
 
 
+def close_unedited(out: Outputs):
+    """Close out.key in Keynote if Keynote has no unsaved changes to out.key and out.key is unchanged since the last
+    build."""
+    if not {out.key.stem, out.key.name} & set(keynote_documents()) or not is_key_unchanged(out):
+        return
+    closing = keynote_script("close-unedited.applescript", str(out.key), seconds=60)
+    if closing.returncode != 0:
+        sys.exit(f"Keynote could not close {out.key.name}: {closing.stderr.strip()}")
+    if closing.stdout.strip() == "closed":
+        print(f"closed {out.key.name} in Keynote, which had no edits")
+
+
 def check_overwrite(out: Outputs, *, force: bool):
     """Exit if saving out.key would lose a document open in Keynote or edits made after the last build."""
     check_closed(out.key, "build")
@@ -1787,12 +1799,13 @@ def check_overwrite(out: Outputs, *, force: bool):
                  "or pass --force to overwrite them.")
 
 
-def open_in_keynote(path: pathlib.Path) -> str:
-    """Open PATH in Keynote without bringing Keynote to the front, and return the name of the document it opens."""
+def open_in_keynote(path: pathlib.Path, *, front: bool = False) -> str:
+    """Open PATH in Keynote, and return the name of the document it opens once Keynote lists that document. Keynote
+    comes to the front only when FRONT is set."""
     # Keynote usually names the document after the file, but it adds a number such as "talk 2" when the name was in
     # use recently, so the new document is the one whose name was not open before.
     before = set(keynote_documents())
-    subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(path)], check=True)
+    subprocess.run(["open", *([] if front else ["-g"]), "-a", KEYNOTE_APP, str(path)], check=True)
     for _ in range(60):
         new = [n for n in keynote_documents() if n not in before and n.startswith(path.stem)]
         if new:
@@ -1894,16 +1907,21 @@ def write_pptx(src: pathlib.Path, out: Outputs) -> Talk:
     return talk
 
 
-def build(src: pathlib.Path, *, force: bool):
+def build(src: pathlib.Path, *, force: bool, open_deck: bool):
     out = outputs(src)
-    check_overwrite(out, force=force)
     source = digest(src)
+    # write_pptx exits on errors in the talk before close_unedited runs, so a failed build leaves the deck open.
     talk = write_pptx(src, out)
+    close_unedited(out)
+    check_overwrite(out, force=force)
     save_with_keynote(out, talk.slides, talk.style)
     out.source_record.write_text(source + "\n")
     print("wrote", out.key)
     print("wrote", out.pdf)
     print("previews in", out.png)
+    if open_deck:
+        open_in_keynote(out.key, front=True)
+        print(f"opened {out.key.name} in Keynote")
 
 
 def timing(slides: list[Slide], wpm: float):
@@ -1942,8 +1960,9 @@ def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(prog="md-to-key", description="Compile a talk written in Markdown into a Keynote deck.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     build_cmd = commands.add_parser("build", help="write TALK.key beside TALK.md, and the .pptx, .pdf and PNG previews "
-                                                  "in .md-to-key/TALK/")
+                                                  "in .md-to-key/TALK/, then open TALK.key in Keynote")
     build_cmd.add_argument("--force", action="store_true", help="overwrite TALK.key even if it changed after the last build")
+    build_cmd.add_argument("--no-open", dest="open_deck", action="store_false", help="leave TALK.key closed in Keynote")
     pptx_cmd = commands.add_parser("pptx", help="write only .md-to-key/TALK/TALK.pptx, without Keynote")
     pull_cmd = commands.add_parser("pull", help="copy the moves and resizes made in TALK.key into the scene lines")
     pull_cmd.add_argument("--dry-run", action="store_true", help="list the edits without writing TALK.md")
@@ -1972,7 +1991,7 @@ def main(argv: list[str] | None = None):
 
 def run(args, talk: pathlib.Path | None):
     if args.command == "build":
-        build(talk, force=args.force)
+        build(talk, force=args.force, open_deck=args.open_deck)
     elif args.command == "pptx":
         write_pptx(talk, outputs(talk))
     elif args.command == "pull":
