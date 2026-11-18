@@ -219,6 +219,41 @@ class MathTest(Build):
         self.assertIsNone(table.find(f".//{A14_M}"))
         self.assertIn("⇓", "".join(table.itertext()))
 
+    def test_an_inference_rule_is_a_table_whose_nested_rules_keep_full_size(self):
+        rule = "\\inferrule[if0-t]{\\inferrule[num]{ }{0 \\Downarrow 0}}{e \\Downarrow 1}"
+        prs = self.pptx(SCENE.format(scene=f'r math "{rule}" @200,300'))
+        equation = shape(prs, 0, "object r")._element.find(f".//{A14_M}")
+        # Keynote sets a fraction inside a fraction smaller, so a rule holds none.
+        self.assertIsNone(equation.find(f".//{M}f"))
+        visible = lambda tag: [e for e in equation.iter(f"{M}{tag}")
+                               if all(a.tag != f"{M}phant" for a in e.iterancestors())]
+        self.assertEqual(len(visible("bar")), 2)
+        labels = [r for r in visible("r") if r.find(f"{M}rPr/{M}nor") is not None]
+        self.assertEqual(["".join(r.itertext()).strip() for r in labels], ["num", "if0‐t"])
+        gray = talk.load_style(None).objects.label_color
+        self.assertTrue(all(r.find(".//" + qn("a:srgbClr")).get("val") == gray for r in labels))
+        # Keynote stretches an arrow to the height of its row unless the arrow is alone in a table cell.
+        arrows = [r for r in equation.iter(f"{M}r") if "".join(r.itertext()) == "⇓"]
+        self.assertTrue(arrows and all(etree.QName(r.getparent().getparent()).localname == "eqArr" for r in arrows))
+        self.assertEqual(talk.latex.from_omml(equation.find(f"{M}oMathPara/{M}oMath")),
+                         "\\inferrule[if0-t]{\\inferrule[num]{}{0\\Downarrow 0}}{e\\Downarrow 1}")
+
+    def test_a_rule_in_keynotes_export_comes_back_as_inferrule(self):
+        # Keynote exports a table as m:eqArr and each space as a run without text.
+        exported = etree.fromstring(f"""
+            <m:oMath xmlns:m="{M[1:-1]}">
+              <m:eqArr>
+                <m:e><m:r><m:t>a</m:t></m:r><m:r><m:t/></m:r><m:r><m:t/></m:r><m:r><m:t>b</m:t></m:r></m:e>
+                <m:e><m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e><m:eqArr>
+                  <m:e><m:phant><m:phantPr><m:zeroAsc m:val="on"/></m:phantPr><m:e/></m:phant></m:e>
+                  <m:e><m:r><m:t>c</m:t></m:r><m:r><m:t/></m:r>
+                    <m:eqArr><m:e><m:r><m:t>⇓</m:t></m:r></m:e></m:eqArr><m:r><m:t>d</m:t></m:r></m:e>
+                </m:eqArr></m:e></m:bar></m:e>
+              </m:eqArr>
+              <m:r><m:rPr><m:nor/></m:rPr><m:t> if0‐t</m:t></m:r>
+            </m:oMath>""")
+        self.assertEqual(talk.latex.from_omml(exported), "\\inferrule[if0-t]{a \\and b}{c\\Downarrow d}")
+
     def test_lint_names_an_unknown_command(self):
         path = self.write("talk.md", SCENE.format(scene='e math "\\foo x" @200,300'))
         self.assertIn("unknown LaTeX command \\foo", self.run_command("lint", str(path)))

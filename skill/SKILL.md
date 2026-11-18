@@ -20,7 +20,7 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 - Prefer one diagram over several text boxes. Place shapes freely on the canvas where the explanation needs them, not on a grid or in a vertical stack.
 - To present a diagram in stages, write the next slide with `...` as the first scene line and change only what the speaker talks about next. Mark the current part with `hi` and return earlier parts to `box`.
 - Highlight code with `mark on=ID match="..."`, or whole lines with `mark on=ID line=N-M`, never with a hand-placed rectangle.
-- Write math as LaTeX: `$...$` inside text, and a `math` object for a display equation in a diagram.
+- Write math as LaTeX: `$...$` inside text, and a `math` object for a display equation in a diagram. Write an inference rule or a derivation as a `math` object with mathpartir's `\inferrule[name]{premises}{conclusion}`, with `\and` between premises.
 
 ## After every change
 

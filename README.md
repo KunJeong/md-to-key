@@ -120,6 +120,14 @@ eq math "\inferrule[T-App]{\Gamma \vdash e_1 : \tau_1 \to \tau_2 \and \Gamma \vd
 
 The converter reads symbols and Greek letters, scripts, `\frac`, `\sqrt`, `\sum` and the other big operators, `\left(` `\right)`, accents, `\mathbf` and the other fonts, `\text`, `\textcolor` with stylesheet colors, `\boxed`, `\hspace`, `matrix` and its bracketed forms, `cases`, `aligned`, and mathpartir's `\inferrule`. `lint` names each command it does not know, and the build writes that command as text. Keynote drops equations in table cells, so a table cell shows its LaTeX as text with sub- and superscripts.
 
+`\inferrule[name]{premises}{conclusion}` sets the premises, separated by `\and`, above a line and the conclusion below it. The name goes right of the line in the `label-color` of the stylesheet's `[objects]` table. A rule among the premises of another rule keeps the full size, so one `math` object holds a whole derivation:
+
+```scene
+d math "\inferrule[if0-t]{\inferrule[num]{ }{0 \Downarrow 0} \and \inferrule[num]{ }{1 \Downarrow 1}}{\mathsf{if0}\ 0\ 1\ 2 \Downarrow 1}" cx=960 cy=500
+```
+
+proof.sty's `\infer[name]{conclusion}{premises}` gives the same rule.
+
 ### Scene lines
 
 Each line creates an object or updates the one with the same ID.
@@ -144,7 +152,7 @@ The kinds and the arrow styles come from the [stylesheet](#stylesheet). The hous
 | `text`, `note`, `label`, `dim`, `red` | text without a box: black, gray, black medium, light gray, coral |
 | `mark` | square highlight laid over text, placed with `on=ID match="substring"`, or over lines of a code panel with `on=ID line=N-M` |
 | `infer` | inference rule in the code font: premise lines, a bar, the conclusion, and `label="name"` right of the bar |
-| `math` | a display equation in LaTeX |
+| `math` | a display equation in LaTeX, such as an inference rule written with `\inferrule` |
 
 The arrow styles are `hi`, coral, and `dots`, coral and dotted. An arrow without a style word is gray.
 
@@ -303,5 +311,7 @@ The tests check the `.pptx` that a build hands Keynote, lint, and pull on two sa
 
 - Keynote imports a box with text as a group of the box and a text box, so editing the text in Keynote takes a double click into the group.
 - The build gives Keynote each equation as Office Math, the form a PowerPoint file holds, and Keynote converts it into its own equation. Keynote's equation editor may therefore show a source other than the LaTeX in the talk. pull writes an edited equation back as LaTeX that it reads from Keynote's export.
+- Keynote draws no box for `\boxed` and shows only its content.
+- Keynote centers a rule among the premises of another `\inferrule` on the other premises. A premise beside a rule that has premises of its own therefore sits higher than the rule's conclusion, where mathpartir would set the two on one line.
 - Images are not supported.
 - Keynote rejects the default template of python-pptx as an invalid file. `src/md_to_key/assets/basic-white.pptx` is a blank deck exported by Keynote, and the build starts from it.

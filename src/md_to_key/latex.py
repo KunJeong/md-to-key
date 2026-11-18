@@ -209,6 +209,15 @@ class Lines:
     rows: list[Row]
 
 
+@dataclasses.dataclass
+class Rule:
+    """An inference rule: the premises above a line, the conclusion below it, and the rule's name right of the line."""
+
+    premises: Row
+    conclusion: Row
+    label: str | None = None
+
+
 # ---------------------------------------------------------------- parsing
 
 TOKEN = re.compile(r"\\([A-Za-z]+)\*?|\\(.)|([{}^_&'])|(\s+)|(.)", re.S)
@@ -488,8 +497,9 @@ class Parser:
         self.warnings.append(f"unknown LaTeX environment {name}")
         return Matrix(rows)
 
-    def inference(self, name: str):
-        """mathpartir's \\inferrule[label]{premises}{conclusion}, and proof.sty's \\infer{conclusion}{premises}."""
+    def inference(self, name: str) -> Rule:
+        """mathpartir's \\inferrule[label]{premises}{conclusion}, and proof.sty's \\infer[label]{conclusion}{premises}.
+        A label written as an option, as in \\inferrule*[right=label], names the rule too."""
         label = None
         if self.peek() == ("sym", "["):
             begin = self.tokens[self.pos][2] + 1
@@ -499,10 +509,9 @@ class Parser:
             self.take()
         first, second = self.group(), self.group()
         premises, conclusion = (second, first) if name == "infer" else (first, second)
-        frac = Frac(premises, conclusion)
-        if not label:
-            return frac
-        return Row([frac, Sym("\u2002" + label.strip(), "p", prose=True)])
+        if label:
+            label = re.sub(r"^\s*(right|left|lab)\s*=", "", label, flags=re.I).strip()
+        return Rule(premises, conclusion, label or None)
 
 
 def restyle(items: list, sty: str | None, scr: str | None) -> list:
@@ -584,11 +593,20 @@ def m(tag: str, parent=None, **attrs):
     return el
 
 
-class Writer:
-    """Writes a syntax tree as Office Math with every character at SIZE points in COLOR."""
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+# Keynote stretches these symbols to the height of their row, as MathML does with an operator that it may stretch.
+# A symbol that is the only content of a table cell keeps its size, as it does in LaTeX. A bar such as | is left
+# alone, because a bar alone in a cell gets the space of an infix operator around it.
+STRETCHY = set("()[]{}⟨⟩⟦⟧⌈⌉⌊⌋↑↓↕⇑⇓⇕")
+LABEL_GAP = "\u2002"  # between an inference rule's line and its name
 
-    def __init__(self, size: float, color: str):
-        self.size, self.color = size, color
+
+class Writer:
+    """Writes a syntax tree as Office Math with every character at SIZE points in COLOR, and the names of inference
+    rules in LABEL_COLOR."""
+
+    def __init__(self, size: float, color: str, label_color: str | None = None):
+        self.size, self.color, self.label_color = size, color, label_color or color
 
     def run_props(self, parent, color: str | None = None):
         rpr = etree.SubElement(parent, f"{{{A}}}rPr", nsmap={"a": A})
@@ -614,10 +632,46 @@ class Writer:
     def arg(self, tag: str, row: Row | None, parent):
         self.row(row or Row([]), m(tag, parent))
 
+    def table(self, parent, rows: int) -> list:
+        """A table of one column of ROWS centered cells, and the element of each cell."""
+        mat = m("m", parent)
+        pr = m("mPr", mat)
+        mc = m("mcPr", m("mc", m("mcs", pr)))
+        m("count", mc, val="1")
+        m("mcJc", mc, val="center")
+        self.run_props(m("ctrlPr", pr))
+        return [m("e", m("mr", mat)) for _ in range(rows)]
+
+    def rule(self, item: Rule, parent):
+        # Keynote sets a fraction inside another in a smaller size, so a rule is a table rather than a fraction: the
+        # premises above the conclusion with a line over it. A copy of the premises with no height makes the line as
+        # wide as the wider of the two. Keynote centers a table on the row around it, so a rule among the premises
+        # of another rule is centered on the other premises.
+        above, below = self.table(parent, 2)
+        self.row(item.premises, above)
+        line = m("bar", below)
+        self.props(line, "barPr", pos="top")
+        hidden, conclusion = self.table(m("e", line), 2)
+        phantom = m("phant", hidden)
+        self.props(phantom, "phantPr", zeroAsc="1", zeroDesc="1")
+        self.row(item.premises, m("e", phantom))
+        self.row(item.conclusion, conclusion)
+        if item.label:
+            r = m("r", parent)
+            m("nor", m("rPr", r))  # normal text, which Keynote sets in its sans-serif face
+            self.run_props(r, self.label_color)
+            t = m("t", r)
+            t.text = LABEL_GAP + item.label.replace("-", "\u2010")
+            t.set(XML_SPACE, "preserve")
+
     def item(self, item, parent):
         if isinstance(item, Sym):
             if not item.text:
                 return
+            if item.text in STRETCHY and not item.prose:
+                cells = m("eqArr", parent)
+                self.props(cells, "eqArrPr")
+                parent = m("e", cells)
             r = m("r", parent)
             if item.sty or item.scr:
                 rpr = m("rPr", r)
@@ -630,7 +684,7 @@ class Writer:
             # Keynote sets an ASCII hyphen in an equation as a minus sign with space around it.
             t.text = item.text.replace("-", "\u2010") if item.prose else item.text
             if item.text != item.text.strip():
-                t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                t.set(XML_SPACE, "preserve")
         elif isinstance(item, Row):
             self.row(item, parent)
         elif isinstance(item, Frac):
@@ -715,6 +769,8 @@ class Writer:
             self.props(arr, "eqArrPr")
             for row in item.rows:
                 self.arg("e", row, arr)
+        elif isinstance(item, Rule):
+            self.rule(item, parent)
         else:
             raise TypeError(item)
 
@@ -733,18 +789,21 @@ def merge_styled(items: list) -> list:
     return out
 
 
-def omml(src: str, size: float, color: str, colors=None) -> tuple[etree._Element, list[str]]:
+def omml(src: str, size: float, color: str, colors=None, label_color: str | None = None
+         ) -> tuple[etree._Element, list[str]]:
     """The LaTeX math SRC as an m:oMath element, with every character at SIZE points in COLOR, a hex value without
-    '#', and the parser's warnings. COLORS maps a \\textcolor name to a hex value or None."""
+    '#', and the parser's warnings. COLORS maps a \\textcolor name to a hex value or None. The names of inference
+    rules take LABEL_COLOR, or COLOR when it is None."""
     row, warnings = parse(src, colors)
     root = m("oMath")
-    Writer(size, color).row(row, root)
+    Writer(size, color, label_color).row(row, root)
     return root, warnings
 
 
-def display(src: str, size: float, color: str, colors=None) -> tuple[etree._Element, list[str]]:
+def display(src: str, size: float, color: str, colors=None, label_color: str | None = None
+            ) -> tuple[etree._Element, list[str]]:
     """The LaTeX math SRC as an m:oMathPara element, a display equation centered in its paragraph."""
-    math, warnings = omml(src, size, color, colors)
+    math, warnings = omml(src, size, color, colors, label_color)
     para = m("oMathPara")
     pr = m("oMathParaPr", para)
     m("jc", pr, val="centerGroup")
@@ -827,6 +886,12 @@ def plain(src: str) -> list[tuple[str, str | None, bool]]:
                 if k:
                     emit("; ", script)
                 walk_row(r, script)
+        elif isinstance(item, Rule):
+            walk_row(item.premises, script)
+            emit(" / ", script)
+            walk_row(item.conclusion, script)
+            if item.label:
+                emit(f" ({item.label})", script)
 
     walk_row(row, None)
     return out
@@ -932,6 +997,11 @@ def measure_item(item, size: float) -> Box:
         boxes = [measure_row(r, size) for r in item.rows]
         total = sum(b.h + 0.15 * size for b in boxes)
         return Box(max((b.w for b in boxes), default=0), total / 2 + axis, total / 2 - axis)
+    if isinstance(item, Rule):
+        premises, conclusion = measure_row(item.premises, size), measure_row(item.conclusion, size)
+        label = text_width(LABEL_GAP + item.label, size, False) if item.label else 0
+        total = premises.h + conclusion.h + 0.3 * size  # the spacing of the table's rows, around the line
+        return Box(max(premises.w, conclusion.w) + label, total / 2 + axis, total / 2 - axis)
     raise TypeError(item)
 
 
@@ -987,12 +1057,69 @@ def from_omml(element) -> str:
     def braced(text: str) -> str:
         return text if len(text) == 1 else f"{{{text}}}"
 
+    def text_of(el) -> str:
+        return "".join(t.text or "" for t in el.iter(tag("t")))
+
+    def blank(el) -> bool:
+        return el.tag == tag("r") and not text_of(el)
+
+    def significant(el) -> list:
+        """The children of EL other than its properties and the runs without text that Keynote adds."""
+        return [c for c in el if isinstance(c.tag, str) and not etree.QName(c).localname.endswith("Pr")
+                and not blank(c)]
+
+    def cells(el) -> list | None:
+        """The cells of EL when it is a table of one column: an m:eqArr, as Keynote exports one, or an m:m."""
+        name = etree.QName(el).localname if isinstance(el.tag, str) else ""
+        if name == "eqArr":
+            return el.findall(tag("e"))
+        rows = el.findall(tag("mr")) if name == "m" else []
+        if rows and all(len(r.findall(tag("e"))) == 1 for r in rows):
+            return [r.find(tag("e")) for r in rows]
+        return None
+
+    def rule_parts(el) -> tuple | None:
+        """The premises and the conclusion of EL when it is an inference rule as Writer.rule writes it."""
+        rows = cells(el)
+        if not rows or len(rows) != 2:
+            return None
+        below = significant(rows[1])
+        if len(below) != 1 or etree.QName(below[0]).localname != "bar":
+            return None
+        inside = significant(below[0].find(tag("e")))
+        stack = cells(inside[0]) if len(inside) == 1 else None
+        if not stack or len(stack) != 2 or [etree.QName(c).localname for c in significant(stack[0])] != ["phant"]:
+            return None
+        return rows[0], stack[1]
+
+    def premises(el) -> str:
+        """The premises of a rule. Keynote exports each space as a run without text, so \\and, two em spaces,
+        becomes two such runs in a row."""
+        groups: list[list] = [[]]
+        children = list(el)
+        for k, child in enumerate(children):
+            if blank(child) and k + 1 < len(children) and blank(children[k + 1]) and groups[-1]:
+                groups.append([])
+            groups[-1].append(child)
+        return " \\and ".join(filter(None, (row(group) for group in groups)))
+
     def row(el) -> str:
         out = ""
-        for child in el:
-            piece = node(child)
-            if out and out[-1].isalpha() and re.match(r"\\[A-Za-z]+$", out.split(" ")[-1] or "") is None:
-                pass
+        children = list(el)
+        k = 0
+        while k < len(children):
+            parts = rule_parts(children[k])
+            k += 1
+            if parts is None:
+                piece = node(children[k - 1])
+            else:
+                while k < len(children) and blank(children[k]):
+                    k += 1
+                label = ""
+                if k < len(children) and children[k].find(f"{tag('rPr')}/{tag('nor')}") is not None:
+                    label = f"[{text_of(children[k]).strip().replace(chr(0x2010), '-')}]"
+                    k += 1
+                piece = f"\\inferrule{label}{{{premises(parts[0])}}}{{{row(parts[1])}}}"
             if re.search(r"\\[A-Za-z]+$", out) and piece[:1].isalpha():
                 out += " "
             out += piece
@@ -1096,7 +1223,10 @@ def from_omml(element) -> str:
             rows = [" & ".join(row(e) for e in mr.findall(tag("e"))) for mr in el.findall(tag("mr"))]
             return "\\begin{matrix} " + " \\\\ ".join(rows) + " \\end{matrix}"
         if name == "eqArr":
-            return "\\begin{aligned} " + " \\\\ ".join(row(e) for e in el.findall(tag("e"))) + " \\end{aligned}"
+            rows = el.findall(tag("e"))
+            if len(rows) == 1:  # a symbol that Writer keeps from stretching, or an aligned environment of one row
+                return row(rows[0])
+            return "\\begin{aligned} " + " \\\\ ".join(row(e) for e in rows) + " \\end{aligned}"
         return row(el)
 
     return re.sub(r" +", " ", row(element)).strip()

@@ -978,7 +978,7 @@ def style_line(shape, color, width, head=False, dash=None):
 def add_math(p, r: Run, pt: float, style: Style):
     """Append the equation of the math run R to the paragraph P."""
     make = latex.display if r.math == "display" else latex.omml
-    element, _ = make(r.text, pt, r.color, lambda name: style.colors.get(name))
+    element, _ = make(r.text, pt, r.color, lambda name: style.colors.get(name), style.objects.label_color)
     holder = latex.wrap_a14(element)
     end = p._p.find(qn("a:endParaRPr"))
     if end is None:
