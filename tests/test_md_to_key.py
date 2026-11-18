@@ -1,0 +1,419 @@
+"""Tests that run without Keynote: the .pptx a build hands Keynote, lint, and pull on two saved Keynote exports.
+
+Run them with the interpreter md-to-key is installed with:
+
+    ~/.local/share/uv/tools/md-to-key/bin/python -m unittest discover tests
+"""
+import contextlib
+import io
+import pathlib
+import shutil
+import tempfile
+import textwrap
+import unittest
+
+from lxml import etree
+from pptx import Presentation
+from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.oxml.ns import qn
+
+from md_to_key import pull, talk
+
+FIXTURES = pathlib.Path(__file__).parent / "fixtures"
+A14_M = "{http://schemas.microsoft.com/office/drawing/2010/main}m"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+
+class Build(unittest.TestCase):
+    """Writes talks to a temporary folder and reads the .pptx that `md-to-key pptx` makes from them."""
+
+    def setUp(self):
+        self.folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+
+    def write(self, name: str, text: str) -> pathlib.Path:
+        path = self.folder / name
+        path.write_text(textwrap.dedent(text).lstrip())
+        return path
+
+    def pptx(self, source: str, *, files: dict[str, str] | None = None) -> Presentation:
+        for name, text in (files or {}).items():
+            self.write(name, text)
+        path = self.write("talk.md", source)
+        with contextlib.redirect_stdout(io.StringIO()):
+            talk.main(["pptx", str(path)])
+        return Presentation(str(self.folder / ".md-to-key" / "talk" / "talk.pptx"))
+
+    def run_command(self, *args: str) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            talk.main(list(args))
+        return out.getvalue()
+
+
+def shape(prs, slide: int, name: str):
+    return next(s for s in prs.slides[slide].shapes if s.name == f"md-to-key {name}")
+
+
+def box(s) -> tuple[float, float, float, float]:
+    return tuple(v / 12700 for v in (s.left, s.top, s.width, s.height))
+
+
+SCENE = """
+    # S
+
+    ## A **slide**
+
+    ```scene
+    {scene}
+    ```
+
+    Script.
+    """
+
+
+class LayoutTest(Build):
+    def test_note_below_a_box_is_centered_under_it(self):
+        scene = 'd box "Document" @720,250 480x110\n    n note "190 pages of P4 prose" below=d gap=12'
+        prs = self.pptx(SCENE.format(scene=scene))
+        x, _, w, _ = box(shape(prs, 0, "object n"))
+        self.assertAlmostEqual(x + w / 2, 960, delta=1)
+
+
+class StylesheetTest(Build):
+    def test_a_talk_stylesheet_adds_colors_kinds_and_arrow_styles(self):
+        prs = self.pptx("---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(SCENE.format(
+            scene='a teal "A" @200,300\n    b box "B" @1000,300\n    a -> b blue')), files={"talk.style.toml": """
+            [colors]
+            mint = "#00C8A0"
+
+            [kinds.teal]
+            extends = "box"
+            fill = "mint"
+            line = "none"
+
+            [arrows.blue]
+            color = "azure"
+            """})
+        a = shape(prs, 0, "object a")._element
+        self.assertEqual(a.find(".//" + qn("a:solidFill")).find(qn("a:srgbClr")).get("val"), "00C8A0")
+        arrow = shape(prs, 0, "arrow a b")._element
+        self.assertEqual(arrow.find(".//" + qn("a:ln")).find(".//" + qn("a:srgbClr")).get("val"), "00A1FF")
+
+    def test_a_misspelled_setting_stops_the_build_and_names_it(self):
+        self.write("talk.style.toml", "[title]\nsiz = 3\n")
+        source = "---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(SCENE.format(scene="a box"))
+        path = self.write("talk.md", source)
+        with self.assertRaises(SystemExit) as stop:
+            talk.main(["pptx", str(path)])
+        self.assertIn("'siz'", str(stop.exception.code))
+
+
+class BodyTest(Build):
+    def test_lists_paragraphs_and_line_breaks_go_into_the_body_placeholder(self):
+        prs = self.pptx("""
+            # S
+
+            ## A **slide**
+
+            > Plain line one
+            > plain line two
+            >
+            > - First *bullet*
+            >   - Nested bullet
+            > 1. Numbered
+
+            Script.
+            """)
+        body = shape(prs, 0, "body")
+        self.assertTrue(body.is_placeholder)
+        paragraphs = body._element.findall(".//" + qn("a:p"))
+        self.assertEqual(len(paragraphs), 4)
+        self.assertEqual(len(paragraphs[0].findall(qn("a:br"))), 1)
+        markers = [next((localname for c in p.find(qn("a:pPr")) if (localname := etree.QName(c).localname)
+                         in ("buNone", "buChar", "buAutoNum")), None) for p in paragraphs]
+        self.assertEqual(markers, ["buNone", "buChar", "buChar", "buAutoNum"])
+        self.assertEqual(paragraphs[2].find(qn("a:pPr")).get("lvl"), "1")
+        italic = [r for r in paragraphs[1].iter(qn("a:rPr")) if r.get("i") == "1"]
+        self.assertEqual(len(italic), 1)
+
+    def test_a_slide_added_in_keynote_gets_only_the_styled_body_placeholder(self):
+        prs = self.pptx(SCENE.format(scene='d box "Document" @200,300'))
+        layout = prs.slide_layouts.get_by_name("Title & Bullets")
+        bodies = [ph.placeholder_format.idx for ph in layout.placeholders
+                  if ph.placeholder_format.type == PP_PLACEHOLDER.BODY]
+        self.assertEqual(bodies, [1])
+
+
+class MathTest(Build):
+    def test_inline_math_becomes_office_math_and_table_math_becomes_text(self):
+        prs = self.pptx("""
+            # S
+
+            ## The fraction $\\frac{a}{b}$
+
+            | Rule | Premise |
+            | --- | --- |
+            | if0-t | $e_1 \\Downarrow 0$ |
+
+            Script.
+            """)
+        title = shape(prs, 0, "slide 1")._element
+        self.assertIsNotNone(title.find(f".//{A14_M}//{M}f"))
+        table = shape(prs, 0, "table 0")._element
+        self.assertIsNone(table.find(f".//{A14_M}"))
+        self.assertIn("⇓", "".join(table.itertext()))
+
+    def test_lint_names_an_unknown_command(self):
+        path = self.write("talk.md", SCENE.format(scene='e math "\\foo x" @200,300'))
+        self.assertIn("unknown LaTeX command \\foo", self.run_command("lint", str(path)))
+
+    def test_bad_latex_stops_the_build(self):
+        path = self.write("talk.md", SCENE.format(scene='e math "\\frac{a}" @200,300'))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            talk.main(["pptx", str(path)])
+        self.assertIn("needs an argument", err.getvalue())
+
+
+class ArrowTest(Build):
+    def test_arrows_that_keynote_routes_alike_become_connection_lines(self):
+        prs = self.pptx(SCENE.format(scene='a box "A" @200,300 300x100\n    b box "B" @1000,300 300x100\n'
+                                           '    r infer "x\\ny" @1000,700\n    a -> b\n    a -> r'))
+        line = shape(prs, 0, "arrow a b")._element
+        self.assertEqual(etree.QName(line).localname, "cxnSp")
+        self.assertIsNotNone(line.find(".//" + qn("a:stCxn")))
+        self.assertEqual(etree.QName(shape(prs, 0, "arrow a r")._element).localname, "sp")
+
+
+class PullTest(unittest.TestCase):
+    """pull on Keynote's exports of a deck as built and as edited: new title, body, script, code, table cell, object
+    text, equation, kind, arrow style, and position."""
+
+    def test_pull_writes_every_edit_and_adds_the_kind_it_is_given(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        source = FIXTURES / "pull"
+        (folder / "talk.style.toml").write_text("# The stylesheet of the pull test.\n")
+        text = (source / "talk.md").read_text()
+        answers = ["teal-box"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pull.pull_edits(text, folder, Presentation(str(source / "built.pptx")),
+                                     Presentation(str(source / "edited.pptx")), ask=lambda q: answers.pop(0),
+                                     stylesheet=folder / "talk.style.toml")
+        self.assertEqual(result.leftovers, [])
+        for line in ['## Pull copies **every** edit', '> - Third bullet', 'doc box "Spec **document**"',
+                     'impl teal-box "Implementation" @1150,500', 'doc -> impl hi', 'x=\\frac{a+1}{b}',
+                     'The second paragraph, rewritten in Keynote.', '    return x * 2', '| ==Random== | 13 |']:
+            self.assertIn(line, result.text)
+        self.assertIn("[kinds.teal-box]", (folder / "talk.style.toml").read_text())
+
+    @unittest.skipUnless(shutil.which("fc-match") and pull.font_file("Avenir Next Demi Bold"),
+                         "needs fontconfig's fc-match and the Avenir Next font")
+    def test_pull_adds_a_face_for_a_font_the_stylesheet_lacks(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        source = FIXTURES / "pull"
+        (folder / "talk.style.toml").write_text("# The stylesheet of the pull test.\n")
+        edited = Presentation(str(source / "edited.pptx"))
+        note = next(s for s in edited.slides[0].shapes if s.name == "md-to-key object docn")._element
+        for run in note.iter(qn("a:r")):
+            props = run.find(qn("a:rPr"))
+            if props is None:
+                props = etree.SubElement(run, qn("a:rPr"))
+                run.insert(0, props)
+            etree.SubElement(props, qn("a:latin")).set("typeface", "Avenir Next Demi Bold")
+        answers = ["demi-note", "teal-box"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pull.pull_edits((source / "talk.md").read_text(), folder, Presentation(str(source / "built.pptx")),
+                                     edited, ask=lambda q: answers.pop(0), stylesheet=folder / "talk.style.toml")
+        sheet = (folder / "talk.style.toml").read_text()
+        self.assertIn('[fonts.avenir-next-demi-bold]\nfamily = "Avenir Next Demi Bold"', sheet)
+        self.assertIn('[kinds.demi-note]\nextends = "note"\nface = "avenir-next-demi-bold"', sheet)
+        self.assertIn('docn demi-note "190 pages of prose"', result.text)
+
+
+class PullStyleTest(unittest.TestCase):
+    """pull on an export whose box has an outline, dash, and corner radius that no kind has."""
+
+    def test_outline_width_dash_and_radius_become_a_new_kind(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        source = FIXTURES / "pull"
+        (folder / "talk.style.toml").write_text("# The stylesheet of the pull test.\n")
+        built = Presentation(str(source / "built.pptx"))
+        edited = Presentation(str(source / "built.pptx"))
+        group = next(s for s in edited.slides[0].shapes if s.name == "md-to-key object doc")._element
+        frame = next(sp for sp in group.iter(qn("p:sp")) if sp.find(".//" + qn("a:prstGeom")).get("prst") == "roundRect")
+        props = frame.find(qn("p:spPr"))
+        props.find(qn("a:ln")).set("w", str(6 * 12700))
+        props.find(qn("a:ln")).find(qn("a:prstDash")).set("val", "sysDot")
+        ext = props.find(qn("a:xfrm")).find(qn("a:ext"))
+        props.find(".//" + qn("a:gd")).set("fmla", f"val {round(30 / (int(ext.get('cy')) / 12700) * 100000)}")
+        answers = ["dotted-box"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pull.pull_edits((source / "talk.md").read_text(), folder, built, edited,
+                                     ask=lambda q: answers.pop(0), stylesheet=folder / "talk.style.toml")
+        sheet = (folder / "talk.style.toml").read_text()
+        self.assertIn('[kinds.dotted-box]\nextends = "box"\nline-width = 6\nline-dash = "dot"\nradius = 30\n', sheet)
+        self.assertIn('doc dotted-box "Document"', result.text)
+
+
+class PullEditsTest(unittest.TestCase):
+    """pull on decks that make_deck builds from a talk and from an edited copy of it, which stand in for Keynote's
+    exports of a deck as built and as edited."""
+
+    def pull(self, original: str, edited: str, mutate=None, answers=()):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+
+        def deck(text):
+            loaded = talk.load(textwrap.dedent(text).lstrip(), folder)
+            self.assertEqual(loaded.errors, [])
+            return talk.make_deck(loaded.slides, loaded.style)
+
+        found = deck(edited)
+        if mutate:
+            mutate(found)
+        queue = list(answers)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return pull.pull_edits(textwrap.dedent(original).lstrip(), folder, deck(original), found,
+                                   ask=(lambda q: queue.pop(0)) if answers else None)
+
+    def test_an_arrow_restyled_on_one_slide_keeps_its_style_on_the_next(self):
+        original = """
+            # S
+
+            ## One
+
+            ```scene
+            a box "A" @200,300 300x100
+            b box "B" @1000,300 300x100
+            a -> b
+            ```
+
+            Script.
+
+            ## Two
+
+            ```scene
+            ...
+            ```
+
+            Script.
+            """
+        edited = original.replace("a -> b\n", "a -> b hi\n").replace("...\n", "...\n            a -> b\n")
+        result = self.pull(original, edited)
+        slides = talk.load(result.text, pathlib.Path(".")).slides
+        self.assertEqual([e.style for e in slides[0].edges], ["hi"])
+        self.assertEqual([e.style for e in slides[1].edges], [""])
+
+    def test_restyling_one_arrow_of_a_fan_out_keeps_the_others_route(self):
+        original = """
+            # S
+
+            ## One
+
+            ```scene
+            a box "A" @100,400 200x100
+            b box "B" @700,100 200x100
+            c box "C" @1200,700 200x100
+            a -> b,c
+            ```
+
+            Script.
+            """
+        result = self.pull(original, original.replace("a -> b,c\n", "a -> b,c\n            a -> b hi bend=500\n"))
+        loaded = talk.load(result.text, pathlib.Path("."))
+        sl = loaded.slides[0]
+        routes = {(e.src, e.dst): talk.route(sl, e, loaded.style) for e in sl.edges}
+        self.assertEqual(routes["a", "c"][1][0], 500)
+
+    def test_a_removed_arrowhead_becomes_a_line(self):
+        original = SCENE.format(scene='a box "A" @200,300 300x100\n    b box "B" @1000,300 300x100\n    a -> b')
+
+        def drop_head(prs):
+            arrow = shape(prs, 0, "arrow a b")._element
+            for tail in list(arrow.iter(qn("a:tailEnd"))):
+                tail.getparent().remove(tail)
+
+        self.assertIn("a -- b", self.pull(original, original, mutate=drop_head).text)
+
+    def test_the_cover_title_and_byline_come_back_and_other_text_is_listed(self):
+        original = """
+            ---
+            title: "Name: A talk"
+            ---
+
+            > Author One
+
+            Cover script.
+
+            # Section
+
+            ## One
+
+            Script.
+            """
+        edited = original.replace("A talk", "A better talk").replace("Author One", "Author Two")
+
+        def rename_section(prs):
+            for t in shape(prs, 1, "section")._element.iter(qn("a:t")):
+                t.text = "Renamed"
+
+        result = self.pull(original, edited, mutate=rename_section)
+        self.assertIn('title: "Name: A better talk"', result.text)
+        self.assertIn("> Author Two", result.text)
+        self.assertEqual(result.leftovers, ["slide 2  section label text or style changed, which pull does not copy "
+                                            "for it"])
+
+    def test_cells_the_speaker_left_alone_keep_their_source(self):
+        original = """
+            # S
+
+            ## One
+
+            | Rule | Premise |
+            | --- | --- |
+            | if0-t | $e_1 \\Downarrow 0$ |
+            | sq | ==a\\|b== |
+
+            Script.
+            """
+        result = self.pull(original, original.replace("| sq |", "| square |"))
+        self.assertIn("| if0-t | $e_1 \\Downarrow 0$ |", result.text)
+        self.assertIn("| square | ==a\\|b== |", result.text)
+        self.assertEqual(result.leftovers, [])
+
+    def test_edited_text_keeps_display_math_and_inline_code(self):
+        original = SCENE.format(scene='a text "$$\\sum_i x_i$$\\nThe `if x` rule" @200,500')
+        result = self.pull(original, original.replace("rule", "rules"))
+        self.assertIn('a text "$$\\sum_i x_i$$\\nThe `if x` rules"', result.text)
+
+    def test_bolding_or_unbolding_a_whole_text_sets_the_bold_flag(self):
+        plain = SCENE.format(scene='a box "Alpha" @200,300')
+        bold = SCENE.format(scene='a box "Alpha" @200,300 bold')
+        self.assertIn('a box "Alpha" @200,300 bold', self.pull(plain, bold).text)
+        self.assertIn('a box "Alpha" @200,300\n', self.pull(bold, plain).text)
+
+    def test_a_paragraph_added_at_the_end_of_a_script_stays_on_its_slide(self):
+        original = "# S\n\n## One\n\nScript one.\n## Two\n\nScript two.\n"
+        edited = original.replace("Script one.\n", "Script one.\n\nAdded.\n").replace("## Two", "## Two renamed")
+        slides = talk.load(self.pull(original, edited).text, pathlib.Path(".")).slides
+        self.assertEqual([(sl.title, [n for n in sl.notes if n.strip()]) for sl in slides],
+                         [("One", ["Script one.", "Added."]), ("Two renamed", ["Script two."])])
+
+
+class ParserTest(Build):
+    def test_a_numbered_line_inside_a_paragraph_stays_text(self):
+        prs = self.pptx("# S\n\n## A **slide**\n\n> Released in\n> 2024. Then more\n\nScript.\n")
+        body = shape(prs, 0, "body")._element
+        self.assertEqual(len(body.findall(".//" + qn("a:p"))), 1)
+        self.assertIsNone(body.find(".//" + qn("a:buAutoNum")))
+
+    def test_dollar_amounts_do_not_hide_a_line_break(self):
+        prs = self.pptx(SCENE.format(scene='a text "Costs $5\\nGains $6" @200,300'))
+        self.assertEqual(len(shape(prs, 0, "object a")._element.findall(".//" + qn("a:p"))), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

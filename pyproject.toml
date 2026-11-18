@@ -3,7 +3,7 @@ name = "md-to-key"
 version = "0.1.0"
 description = "Compile a talk written in Markdown into a Keynote deck"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["lxml", "pillow", "python-pptx"]
 
 [project.scripts]

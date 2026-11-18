@@ -3,7 +3,7 @@
     md-to-key build TALK.md        TALK.md -> TALK.key beside it, with the .pptx, .pdf and
                                    PNG previews in .md-to-key/TALK/
     md-to-key pptx TALK.md         stop after writing the .pptx
-    md-to-key pull TALK.md         copy the moves and resizes made in TALK.key into the scene lines
+    md-to-key pull TALK.md         copy the edits made in TALK.key into TALK.md
     md-to-key lint TALK.md         report slides that break the house rules
     md-to-key time TALK.md [WPM]   spoken time per slide, against <!-- 1m 15s --> checkpoints
     md-to-key notes-export DOC     print the presenter notes of an open Keynote document as Markdown
@@ -13,10 +13,12 @@ Source format, one file for the whole talk:
 
     ---
     title: "Name: rest of title"  front matter; a title adds a cover slide, and the content
-    ---                           before the first slide heading belongs to the cover
+    style: talk.style.toml        before the first slide heading belongs to the cover; a style
+    ---                           names a stylesheet read on top of style.toml
     # Section                     footer label for the slides that follow
     ## **Keyword** rest of title  one slide; **bold** marks the keyword
-    > on-slide body line          body text box, 48 pt; on the cover, the byline
+    > - body text                 Markdown paragraphs and lists in the body placeholder; on the
+                                  cover, the byline
     | A | B |                     table below the body text
     ```scene ... ```              shapes and arrows, see SCENE below
     ```python {#id @x,y caption="PySpec" numbers}   code panel, highlighted
@@ -29,22 +31,21 @@ SCENE lines:
     ID[,ID] [KIND] ["TEXT"] [@X,Y] [WxH] [FLAGS] [key=value]
                                           create the object, or update it if ID exists
     -ID[,ID]                              remove objects and their arrows
-    A[,A] -> B[,B] [hi|dots] [key=value]  arrow; several ends share one bend
+    A[,A] -> B[,B] [STYLE...] [key=value] arrow; several ends share one bend
     A -- B                                same without a head
     -A -> B                               remove that arrow
 
-KINDS: box hi solid blue azure frame text note label dim red mark infer
+KINDS and arrow STYLES come from the stylesheet, style.toml beside this file.
 FLAGS: mono square top left bold
 KEYS:  right-of= left-of= below= above= gap=  in=FRAME  cx= cy=  on=ID match="substring"
        label="NAME" (infer)  out=SIDE[:pos] in=SIDE[:pos] bend=N  (arrows)
+TEXT:  **bold** *italic* `code` _{sub} $math$ $$display math$$ [text]{.color-or-kind} \\n
 
-Sizes are not configurable: titles 78 pt, text 48 pt, code 45 pt, footer 42/36 pt.
 Box sizes default to the text they hold, so text never shrinks to fit.
 """
 from __future__ import annotations
 
 import argparse
-import collections
 import copy
 import dataclasses
 import hashlib
@@ -58,87 +59,44 @@ from lxml import etree
 from PIL import ImageFont
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
+
+from . import keyfile, latex
+from .style import Kind, Style, StyleError
+from .style import load as load_style
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEMPLATE = HERE / "assets" / "basic-white.pptx"
 KEYNOTE_APP = "/Applications/Keynote Creator Studio.app"
 
-# ---------------------------------------------------------------- style tokens
-# Measured from the 2026-10 ASE deck: Keynote's standard palette on white, 1920x1080.
-
-W, H = 1920, 1080
-MARGIN_X = 99
-
-INK, GRAY, DIM, RULE = "000000", "5E5E5E", "929292", "D5D5D5"
-BOX_FILL, CORAL, CORAL_LINE = "EAEAEA", "FF644E", "FF634D"
-SALMON, SALMON_ALPHA = "FF968C", 0.40
-SKY, AZURE = "55C1FF", "00A1FF"
-CODE_BG_ALPHA = 0.135
-KEYWORD, NAME = "0076BA", "004D7F"
-
-TITLE_PT, TEXT_PT, CODE_PT, SECTION_PT, PAGE_PT, CAPTION_PT = 78, 48, 45, 42, 36, 45
-TITLE_TRACK = -0.03 * TITLE_PT  # titles are set 3% tighter than body text
-TEXT_PITCH, CODE_PITCH = 58, 60
-STROKE, ARROW_STROKE, GAP, RADIUS = 4, 6, 12, 16
-RULE_STROKE = 3  # inference bars and table rules
-PAD_X, PAD_Y = 30, 6
-CELL_PAD_X, CELL_PAD_Y = 30, 13
-CELL_SLACK = 4  # Keynote wraps cell text that fills its column exactly
-INFER_GAP = 24  # extra space around an inference bar
-TITLE_Y, BODY_Y, FOOTER_Y = 79, 246, 999
-BLOCK_GAP = 40  # between the body text and the tables below it
-COVER_GAP = 60  # between the cover title and the byline
-
-FONTS = {  # face -> (family name Keynote resolves, bold flag, file, ttc index)
-    "regular": ("Helvetica Neue", False, "/System/Library/Fonts/HelveticaNeue.ttc", 0),
-    "bold": ("Helvetica Neue", True, "/System/Library/Fonts/HelveticaNeue.ttc", 1),
-    "medium": ("Helvetica Neue Medium", False, "/System/Library/Fonts/HelveticaNeue.ttc", 10),
-    "mono": ("JetBrainsMonoNL Nerd Font", False, str(pathlib.Path.home() / "Library/Fonts/JetBrainsMonoNLNerdFont-Regular.ttf"), 0),
-    "monobold": ("JetBrainsMonoNL Nerd Font", True, str(pathlib.Path.home() / "Library/Fonts/JetBrainsMonoNLNerdFont-Bold.ttf"), 0),
-}
-
-# kind -> fill, fill alpha, outline, text color, face, horizontal align
-KINDS = {
-    "box": (BOX_FILL, None, RULE, INK, "medium", "ctr"),
-    "hi": (SALMON, SALMON_ALPHA, CORAL_LINE, INK, "medium", "ctr"),
-    "solid": (CORAL_LINE, None, None, "FFFFFF", "medium", "ctr"),
-    "blue": (SKY, None, None, INK, "medium", "ctr"),
-    "azure": (AZURE, None, None, INK, "medium", "ctr"),
-    "frame": (None, None, RULE, DIM, "medium", "ctr"),
-    "text": (None, None, None, INK, "regular", "l"),
-    "note": (None, None, None, GRAY, "regular", "l"),
-    "label": (None, None, None, INK, "medium", "ctr"),
-    "dim": (None, None, None, DIM, "medium", "ctr"),
-    "red": (None, None, None, CORAL, "medium", "ctr"),
-    "mark": (SALMON, SALMON_ALPHA, CORAL_LINE, INK, "medium", "ctr"),
-    "infer": (None, None, None, INK, "mono", "ctr"),
-}
 FLAGS = {"mono", "square", "top", "left", "bold"}
 RELATIONS = ("right-of", "left-of", "below", "above", "in")  # keys that place an object relative to another
+CELL_SLACK = 4  # Keynote wraps cell text that fills its column exactly
 
 # ---------------------------------------------------------------- text runs
 
 _font_cache: dict = {}
 
 
-def font(face: str, pt: float) -> ImageFont.FreeTypeFont:
-    key = (face, pt)
+def font(style: Style, face: str, pt: float) -> ImageFont.FreeTypeFont:
+    f = style.fonts[face]
+    key = (f.file, f.index, pt)
     if key not in _font_cache:
-        _, _, path, index = FONTS[face]
-        _font_cache[key] = ImageFont.truetype(path, pt, index=index)
+        _font_cache[key] = ImageFont.truetype(f.file, pt, index=f.index)
     return _font_cache[key]
 
 
 @dataclasses.dataclass
 class Run:
-    text: str
+    text: str  # LaTeX source when math is set
     face: str
     color: str
     sub: bool = False
+    math: str | None = None  # "inline" for $...$, "display" for $$...$$
+    sup: bool = False
 
 
 KEYWORDS = {
@@ -148,20 +106,22 @@ KEYWORDS = {
 TOKEN = re.compile(r"(?P<ws>\s+)|(?P<cmt>#.*)|(?P<dash>--)|(?P<word>[A-Za-z_][A-Za-z0-9_]*)|(?P<num>\d+)|(?P<br>[\[\](){}])|(?P<op>.)")
 
 
-def highlight(code: str, face: str = "mono", base: str = INK) -> list[Run]:
-    """Color code with the deck's palette: keywords, names, brackets, plain."""
+def highlight(code: str, style: Style, face: str = "mono", base: str | None = None) -> list[Run]:
+    """Color code with the colors of the stylesheet's [code] table: keywords, names, brackets, plain."""
+    colors = style.code
+    base = base or style.colors["ink"]
     runs: list[Run] = []
     prev = ""
     for m in TOKEN.finditer(code):
         kind, tok = m.lastgroup, m.group()
         if kind == "cmt" or kind == "br":
-            color = DIM
+            color = colors.punctuation
         elif kind == "dash" or (kind == "word" and tok in KEYWORDS):
-            color = KEYWORD
+            color = colors.keyword
         elif kind == "word" and (prev in {".", "rule", "def", "relation"} or (tok.isupper() and len(tok) > 1)):
-            color = NAME
+            color = colors.name
         elif kind == "op" and tok == ".":
-            color = NAME
+            color = colors.name
         else:
             color = base
         if kind != "ws":
@@ -173,34 +133,129 @@ def highlight(code: str, face: str = "mono", base: str = INK) -> list[Run]:
     return runs
 
 
-INLINE = re.compile(r"\*\*(?P<b>.+?)\*\*|`(?P<m>[^`]+)`|_\{(?P<s>[^}]+)\}")
+INLINE_MATH = r"(?<![\\$])\$(?P<x>[^\s$](?:[^$\\]|\\.)*?)(?<!\s)\$(?!\d)"  # $inline math$
+INLINE = re.compile(
+    INLINE_MATH
+    + r"|\*\*\*(?P<bi>.+?)\*\*\*"                                # ***bold italic***
+    r"|\*\*(?P<b>.+?)\*\*"                                     # **bold**
+    r"|`(?P<m>[^`]+)`"                                         # `code`
+    r"|_\{(?P<s>[^}]+)\}"                                      # _{subscript}
+    r"|\[(?P<span>[^\]]+)\]\{\.(?P<cls>[\w-]+)\}"              # [text]{.name}, in a color or a kind's text color
+    r"|(?<![\w*\\])\*(?=[^\s*])(?P<i>.+?)(?<=[^\s*])\*(?!\*)"     # *italic*, which may end inside a word
+    r"|(?<![\w\\])_(?=[^\s_{])(?P<u>[^_]+?)(?<=\S)_(?!\w)")       # _italic_
 
 
-def parse_inline(text: str, face: str, color: str, mono: bool = False) -> list[Run]:
-    """**bold**, `code`, _{subscript}. Plain spans in a mono object are highlighted."""
+def emphasized(face: str, bold: bool, italic: bool) -> str:
+    """The face for FACE set in bold, in italic, or both. Code text has no italic face."""
+    if face.startswith("mono"):
+        return "monobold" if bold or face == "monobold" else face
+    bold = bold or face in ("bold", "bolditalic")
+    italic = italic or face.endswith("italic")
+    if bold:
+        return "bolditalic" if italic else "bold"
+    if italic:
+        return "mediumitalic" if face.startswith("medium") else "italic"
+    return face
+
+
+def parse_inline(text: str, face: str, color: str, style: Style, mono: bool = False) -> list[Run]:
+    """**bold**, *italic* or _italic_, ***both***, `code`, _{subscript}, $math$, and [text]{.name} in a color of the
+    stylesheet or in the text color of a kind. A whole text written as $$math$$ is a display equation. Plain spans in
+    a mono object are highlighted, and `*` in a mono object is not italic."""
+    if m := DISPLAY_MATH.fullmatch(text.strip()):
+        return [Run(m.group(1).strip(), face, color, math="display")]
     runs: list[Run] = []
     pos = 0
 
     def plain(s: str):
         if not s:
             return
-        runs.extend(highlight(s, face, color) if mono else [Run(s, face, color)])
+        runs.extend(highlight(s, style, face, color) if mono else [Run(s, face, color)])
 
     for m in INLINE.finditer(text):
+        italic = m.group("i") or m.group("u")
+        if mono and (italic or m.group("bi")):
+            continue
         plain(text[pos:m.start()])
-        if m.group("b") is not None:
-            runs.append(Run(m.group("b"), "monobold" if mono else "bold", color))
+        if m.group("x") is not None:
+            runs.append(Run(m.group("x"), face, color, math="inline"))
+        elif m.group("bi") is not None:
+            runs.extend(parse_inline(m.group("bi"), emphasized(face, True, True), color, style))
+        elif m.group("b") is not None and mono:
+            runs.append(Run(m.group("b"), "monobold", color))
+        elif m.group("b") is not None:
+            runs.extend(parse_inline(m.group("b"), emphasized(face, True, False), color, style))
         elif m.group("m") is not None:
-            runs.extend(highlight(m.group("m"), "mono", color))
-        else:
+            runs.extend(highlight(m.group("m"), style, "mono", color))
+        elif m.group("s") is not None:
             runs.append(Run(m.group("s"), face, color, sub=True))
+        elif m.group("span") is not None:
+            cls = m.group("cls")
+            span_color = style.colors.get(cls) or (style.kinds[cls].color if cls in style.kinds else None)
+            if span_color is None:
+                plain(m.group())
+            else:
+                runs.extend(parse_inline(m.group("span"), face, span_color, style, mono))
+        else:
+            runs.extend(parse_inline(italic, emphasized(face, False, True), color, style, mono))
         pos = m.end()
     plain(text[pos:])
     return runs
 
 
-def runs_width(runs: list[Run], pt: float) -> float:
-    return sum(font(r.face, pt * (0.67 if r.sub else 1)).getlength(r.text) for r in runs)
+DISPLAY_MATH = re.compile(r"\$\$((?:(?!\$\$).)+)\$\$", re.S)
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines of a scene text, which `\\n` separates outside math."""
+    math = [m.span() for m in DISPLAY_MATH.finditer(text)]
+    math += [m.span() for m in re.finditer(INLINE_MATH, text) if not any(a <= m.start() < b for a, b in math)]
+    lines, start = [], 0
+    for m in re.finditer(r"\\n", text):
+        if not any(a <= m.start() < b for a, b in math):
+            lines.append(text[start:m.start()])
+            start = m.end()
+    return lines + [text[start:]]
+
+
+def math_spans(text: str) -> list[str]:
+    """The LaTeX source of each $math$ and $$math$$ in TEXT."""
+    if m := DISPLAY_MATH.fullmatch(text.strip()):
+        return [m.group(1)]
+    return [m.group("x") for m in INLINE.finditer(text) if m.group("x")]
+
+
+def span_classes(text: str) -> list[str]:
+    """The kind or color names of the [text]{.name} spans in TEXT."""
+    return [m.group("cls") for m in INLINE.finditer(text) if m.group("cls")]
+
+
+def run_width(r: Run, pt: float, style: Style) -> float:
+    if r.math:
+        return latex.measure(r.text, pt)[0]
+    return font(style, r.face, pt * (0.67 if r.sub or r.sup else 1)).getlength(r.text)
+
+
+def without_math(runs: list[Run]) -> list[Run]:
+    """RUNS with each equation written as text, for places where Keynote drops equations."""
+    out = []
+    for r in runs:
+        if not r.math:
+            out.append(r)
+            continue
+        for text, script, italic in latex.plain(r.text):
+            face = emphasized(r.face, False, True) if italic else r.face
+            out.append(Run(text, face, r.color, sub=script == "sub", sup=script == "sup"))
+    return out
+
+
+def runs_width(runs: list[Run], pt: float, style: Style) -> float:
+    return sum(run_width(r, pt, style) for r in runs)
+
+
+def line_height(runs: list[Run], pt: float, pitch: float) -> float:
+    """Height of a line of RUNS: the pitch, or the height of a taller equation in the line."""
+    return max([pitch] + [latex.measure(r.text, pt)[1] * 1.15 for r in runs if r.math])
 
 
 # ---------------------------------------------------------------- model
@@ -220,25 +275,27 @@ class Obj:
     # talk line that last set each kind of placement token: new, @, size, rel, gap, cx, cy
     token_lines: dict = dataclasses.field(default_factory=dict)
 
-    @property
-    def mono(self):
-        return "mono" in self.flags or self.kind == "infer"
+    def look(self, style: Style) -> Kind:
+        return style.kinds[self.kind]
 
-    @property
-    def pt(self):
-        return CODE_PT if self.mono else TEXT_PT
+    def is_mono(self, style: Style) -> bool:
+        return "mono" in self.flags or self.look(style).mono
 
-    @property
-    def pitch(self):
-        return CODE_PITCH if self.mono else TEXT_PITCH
+    def pt(self, style: Style) -> float:
+        return self.look(style).size or (style.code.size if self.is_mono(style) else style.text.size)
 
-    def lines(self):
-        fill, alpha, line, color, face, align = KINDS[self.kind]
-        if "bold" in self.flags:
-            face = "bold"
-        if self.mono:
-            face = "mono"
-        return [parse_inline(t, face, color, self.mono) for t in self.text.split("\\n")] if self.text else []
+    def pitch(self, style: Style) -> float:
+        """Line height: the pitch of [code] or [text], scaled to the object's text size."""
+        base = style.code if self.is_mono(style) else style.text
+        return base.pitch * self.pt(style) / base.size
+
+    def lines(self, style: Style) -> list[list[Run]]:
+        look = self.look(style)
+        face = "mono" if self.is_mono(style) else "bold" if "bold" in self.flags else look.face
+        if look.math and self.text:
+            return [[Run(self.text, face, look.color, math="display")]]
+        return [parse_inline(t, face, look.color, style, self.is_mono(style))
+                for t in split_lines(self.text)] if self.text else []
 
     @property
     def cx(self):
@@ -248,11 +305,12 @@ class Obj:
     def cy(self):
         return self.y + self.h / 2
 
-    def row_top(self, row: int) -> float:
+    def row_top(self, row: int, style: Style) -> float:
         """Top of text line ROW. The lines are centered vertically, and an inference bar sits above the last."""
-        n = len(self.text.split("\\n")) if self.text else 0
-        gap = INFER_GAP if self.kind == "infer" else 0
-        return self.cy - (n * self.pitch + gap) / 2 + row * self.pitch + (gap if row == n - 1 else 0)
+        n = len(split_lines(self.text)) if self.text else 0
+        gap = style.objects.infer_gap if self.look(style).rule else 0
+        pitch = self.pitch(style)
+        return self.cy - (n * pitch + gap) / 2 + row * pitch + (gap if row == n - 1 else 0)
 
 
 @dataclasses.dataclass
@@ -260,13 +318,14 @@ class Code:
     id: str
     lang: str
     source: str
-    x: float = MARGIN_X
+    x: float | None = None  # the slide margin when None
     y: float = 400
     caption: str = ""
     numbers: bool = False
     w: float | None = None
     h: float | None = None
     line: int = 0  # talk line of the opening fence
+    end: int = 0  # talk line of the closing fence
 
 
 @dataclasses.dataclass
@@ -274,8 +333,9 @@ class Table:
     header: list[str]
     aligns: list[str]  # "l", "ctr" or "r" per column
     rows: list[list[str]]
-    x: float = MARGIN_X
-    y: float = BODY_Y
+    x: float = 0
+    y: float = 0
+    lines: tuple[int, int] = (0, 0)  # first and last talk line of the table
     cells: list = dataclasses.field(default_factory=list)  # runs per line per cell, header row first
     highlights: set = dataclasses.field(default_factory=set)  # (row, column) of cells written as ==text==
     widths: list[float] = dataclasses.field(default_factory=list)
@@ -291,12 +351,26 @@ class Table:
 
 
 @dataclasses.dataclass
+class Paragraph:
+    """One paragraph of the body: lines of markup that line breaks separate, at a list level, with a bullet, a
+    number, or neither. Keynote starts a new paragraph on Return and a new line on Shift-Return."""
+
+    lines: list[str]
+    level: int = 0  # list nesting, 0 for the outermost list
+    marker: str | None = None  # "bullet", "number", or None
+    start: int = 1  # first number of a numbered list
+    number_style: str = "arabicPeriod"  # "arabicPeriod" for 1. and "arabicParenR" for 1)
+    in_item: bool = False  # a paragraph without a marker inside a list item, indented to the item's text
+
+
+@dataclasses.dataclass
 class Edge:
     src: str
     dst: str
     head: bool = True
     style: str = ""
     keys: dict = dataclasses.field(default_factory=dict)
+    line: int = 0  # talk line that declared the arrow
 
 
 @dataclasses.dataclass
@@ -306,6 +380,8 @@ class Slide:
     line: int
     body: list = dataclasses.field(default_factory=list)
     notes: list = dataclasses.field(default_factory=list)
+    body_lines: list = dataclasses.field(default_factory=list)  # talk line of each body line
+    note_lines: list = dataclasses.field(default_factory=list)  # talk line of each line of notes
     scene: list = dataclasses.field(default_factory=list)  # (talk line, text) of each scene line
     codes: list = dataclasses.field(default_factory=list)
     tables: list = dataclasses.field(default_factory=list)
@@ -359,12 +435,13 @@ def parse(src: str) -> list[Slide]:
         elif not slides:
             pass
         elif ln.startswith(">"):
-            slides[-1].body.append(ln[1:].strip())
+            slides[-1].body.append(re.sub(r"^ ", "", ln[1:]).rstrip())
+            slides[-1].body_lines.append(i + 1)
         elif ln.startswith("|") and i + 1 < len(lines) and TABLE_DELIMITER.match(lines[i + 1]):
             j = i + 2
             while j < len(lines) and lines[j].startswith("|"):
                 j += 1
-            slides[-1].tables.append(parse_table(lines[i:j]))
+            slides[-1].tables.append(dataclasses.replace(parse_table(lines[i:j]), lines=(i + 1, j)))
             i = j - 1
         elif m := FENCE.match(ln):
             j = i + 1
@@ -374,7 +451,9 @@ def parse(src: str) -> list[Slide]:
             if m.group(1) == "scene":
                 slides[-1].scene += [(i + 2 + k, text) for k, text in enumerate(block)]
             else:
-                slides[-1].codes.append(parse_code(m.group(1) or "text", m.group(2) or "{}", block, i + 1))
+                code = parse_code(m.group(1) or "text", m.group(2) or "{}", block, i + 1)
+                code.end = j + 1
+                slides[-1].codes.append(code)
             i = j
         elif ln.strip().startswith("<!--"):
             if t := CHECKPOINT.search(ln):
@@ -383,6 +462,7 @@ def parse(src: str) -> list[Slide]:
                 i += 1
         else:
             slides[-1].notes.append(ln)
+            slides[-1].note_lines.append(i + 1)
         i += 1
     return slides
 
@@ -425,6 +505,64 @@ def parse_code(lang: str, attrs: str, block: list[str], line: int) -> Code:
     return c
 
 
+LIST_ITEM = re.compile(r"(?P<indent>[ \t]*)(?P<marker>[-*+]|(?P<number>\d{1,9})(?P<delim>[.)]))"
+                       r"(?:[ \t]+(?P<text>.*))?\Z")
+
+
+def columns(space: str) -> int:
+    return len(space.expandtabs(4))
+
+
+def parse_body(lines: list[str]) -> list[Paragraph]:
+    """The paragraphs of the body written as LINES, the `>` lines of a slide. A blank line ends a paragraph, and
+    each other line break stays a line break. `-`, `*`, `+`, `1.`, and `1)` start list items, which nest by
+    indentation. An indented paragraph after a blank line belongs to the list item above it."""
+    paragraphs: list[Paragraph] = []
+    open_items: list[int] = []  # indentation of the list item open at each level
+    current: Paragraph | None = None
+    starts: dict[int, int] = {}  # first number of the numbered list open at each level
+    for raw in lines:
+        text = raw.strip()
+        if not text:
+            current = None
+            continue
+        parts = [re.sub(r"(\\| {2,})$", "", part.strip()) for part in re.split(r"<br\s*/?>", text)]
+        indent = columns(re.match(r"[ \t]*", raw).group())
+        m = LIST_ITEM.match(raw)
+        if m and current is not None and current.marker is None and not current.in_item and (
+                not (m.group("text") or "").strip() or (m.group("number") and int(m.group("number")) != 1)):
+            m = None  # as in CommonMark, only a list starting at 1 or a bullet with text interrupts a paragraph
+        if m:
+            while open_items and open_items[-1] > indent:
+                open_items.pop()
+            if not open_items or indent > open_items[-1]:
+                open_items.append(indent)
+            level = len(open_items) - 1
+            item_parts = [re.sub(r"(\\| {2,})$", "", part.strip())
+                          for part in re.split(r"<br\s*/?>", (m.group("text") or "").strip())]
+            previous = paragraphs[-1] if paragraphs else None
+            if m.group("number"):
+                style = "arabicPeriod" if m.group("delim") == "." else "arabicParenR"
+                same_list = previous is not None and (previous.marker, previous.number_style) == ("number", style)
+                continues = previous is not None and (previous.level > level or (previous.level == level and same_list))
+                if not continues or level not in starts:
+                    starts[level] = int(m.group("number"))
+                current = Paragraph(item_parts, level, "number", starts[level], style)
+            else:
+                starts.pop(level, None)
+                current = Paragraph(item_parts, level, "bullet")
+            paragraphs.append(current)
+        elif current is not None:
+            current.lines += parts
+        else:
+            while open_items and open_items[-1] >= indent:
+                open_items.pop()
+            level = len(open_items) - 1
+            current = Paragraph(parts, max(level, 0), in_item=level >= 0)
+            paragraphs.append(current)
+    return paragraphs
+
+
 def split_ids(tok: str) -> list[str]:
     return [t for t in tok.split(",") if t]
 
@@ -432,8 +570,15 @@ def split_ids(tok: str) -> list[str]:
 SIZE = re.compile(r"\d+(\.\d+)?x\d+(\.\d+)?")
 
 
-def placement_kind(tok: str) -> str | None:
-    """The kind of placement token TOK is, as Obj.token_lines records it, or None for any other token."""
+def placement_kind(tok: str, kinds=()) -> str | None:
+    """The kind of token TOK is, as Obj.token_lines records it, or None for a token of another kind. KINDS names the
+    kinds of the stylesheet."""
+    if tok.startswith('"'):
+        return "text"
+    if tok in kinds:
+        return "kind"
+    if tok in ("bold", "!bold"):
+        return "bold"
     if tok.startswith("@"):
         return "@"
     if SIZE.fullmatch(tok):
@@ -444,7 +589,7 @@ def placement_kind(tok: str) -> str | None:
     return key if key in ("gap", "cx", "cy") else None
 
 
-def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
+def apply_scene(slide: Slide, prev: Slide | None, style: Style, errors: list[str]):
     lines = [(no, l.strip()) for no, l in slide.scene if l.strip() and not l.strip().startswith("//")]
     if lines and lines[0][1] == "...":
         if prev is None:
@@ -461,14 +606,15 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
             k = toks.index(arrow)
             remove = toks[0].startswith("-")
             srcs = split_ids(" ".join(toks[:k]).lstrip("-").replace(" ", ""))
-            dsts = split_ids("".join(t for t in toks[k + 1:] if "=" not in t and t not in ("hi", "dots")))
-            style = " ".join(t for t in toks[k + 1:] if t in ("hi", "dots"))
+            dsts = split_ids("".join(t for t in toks[k + 1:] if "=" not in t and t not in style.arrows))
+            words = " ".join(t for t in toks[k + 1:] if t in style.arrows)
             keys = dict(t.split("=", 1) for t in toks[k + 1:] if "=" in t)
             for s in srcs:
                 for d in dsts:
                     slide.edges = [e for e in slide.edges if (e.src, e.dst) != (s, d)]
                     if not remove:
-                        slide.edges.append(Edge(s, d, arrow == "->", style, dict(keys, group=f"{','.join(srcs)}>{','.join(dsts)}")))
+                        slide.edges.append(Edge(s, d, arrow == "->", words,
+                                                dict(keys, group=f"{','.join(srcs)}>{','.join(dsts)}"), no))
             continue
         if toks[0].startswith("-"):
             for oid in split_ids(toks[0][1:]):
@@ -480,7 +626,9 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                 slide.objs[oid] = Obj(oid, token_lines={"new": no})
             o = slide.objs[oid]
             for t in toks[1:]:
-                if t in KINDS:
+                if t in style.kinds:
+                    if t != o.kind and o.keys.get("_auto"):  # size was derived from the old kind's text metrics
+                        o.w = o.h = None
                     o.kind = t
                 elif t.startswith('"'):
                     o.text = t[1:-1].replace('\\"', '"')
@@ -502,43 +650,48 @@ def apply_scene(slide: Slide, prev: Slide | None, errors: list[str]):
                         o.x = o.y = None  # relative placement replaces absolute
                 else:
                     errors.append(f"line {slide.line}: unknown token {t!r} in: {ln}")
-                if kind := placement_kind(t):
+                if kind := placement_kind(t, style.kinds):
                     o.token_lines[kind] = no
 
 
 # ---------------------------------------------------------------- layout
 
 
-def code_geometry(c: Code):
+def code_geometry(c: Code, style: Style):
+    cs = style.code
     rows = c.source.split("\n")
-    cw = font("mono", CODE_PT).getlength("x")
+    cw = font(style, "mono", cs.size).getlength("x")
     num_w = (len(str(len(rows))) + 1) * cw if c.numbers else 0
     text_w = max(len(r) for r in rows) * cw + num_w
-    cap_w = font("regular", CAPTION_PT).getlength(c.caption) if c.caption else 0
-    pad = 36
-    top = (31 + 77) if c.caption else pad
+    cap_w = font(style, "regular", cs.caption_size).getlength(c.caption) if c.caption else 0
+    pad = cs.pad
+    top = (cs.caption_top + cs.caption_height) if c.caption else pad
     w = float(c.w) if c.w else max(text_w, cap_w) + 2 * pad
-    h = float(c.h) if c.h else top + len(rows) * CODE_PITCH + pad
+    h = float(c.h) if c.h else top + len(rows) * cs.pitch + pad
     return dict(pad=pad, top=top, cw=cw, num_w=num_w, w=w, h=h, rows=rows)
 
 
-def layout(slide: Slide, errors: list[str]):
+def layout(slide: Slide, style: Style, errors: list[str]):
+    objects = style.objects
     codes = {c.id: c for c in slide.codes if c.id}
     for c in slide.codes:
-        g = code_geometry(c)
+        if c.x is None:
+            c.x = style.slide.margin
+        g = code_geometry(c, style)
         c.w, c.h = g["w"], g["h"]
     done: set = set()
 
     def size(o: Obj):
-        lines = o.lines()
+        lines = o.lines(style)
         if o.w is None or o.h is None:
             o.keys["_auto"] = "1"
         if o.w is None:
-            o.w = (max((runs_width(r, o.pt) for r in lines), default=0) + 2 * PAD_X) if lines else 200
+            pad = o.look(style).inset
+            o.w = (max((runs_width(r, o.pt(style), style) for r in lines), default=0) + 2 * pad) if lines else 200
         if o.h is None:
-            o.h = len(lines) * o.pitch + 2 * PAD_Y if lines else 70
-            if o.kind == "infer":
-                o.h += INFER_GAP
+            o.h = sum(line_height(r, o.pt(style), o.pitch(style)) for r in lines) + 2 * objects.pad_y if lines else 70
+            if o.look(style).rule:
+                o.h += objects.infer_gap
 
     def place(o: Obj, stack=()):
         if o.id in done:
@@ -547,13 +700,13 @@ def layout(slide: Slide, errors: list[str]):
             errors.append(f"line {slide.line}: placement cycle at {o.id}")
             return
         size(o)
-        gap = float(o.keys.get("gap", 40))
+        gap = float(o.keys.get("gap", objects.gap))
         ref_id = next((o.keys[k] for k in RELATIONS + ("on",) if k in o.keys), None)
         ref = slide.objs.get(ref_id) if ref_id else None
         if ref is not None:
             place(ref, stack + (o.id,))
         if "on" in o.keys:
-            mark_on(o, ref or codes.get(o.keys["on"]), errors, slide)
+            mark_on(o, ref or codes.get(o.keys["on"]), style, errors, slide)
         elif ref is None and ref_id:
             errors.append(f"line {slide.line}: {o.id} refers to unknown {ref_id}")
         elif "right-of" in o.keys:
@@ -564,10 +717,10 @@ def layout(slide: Slide, errors: list[str]):
             o.x, o.y = ref.cx - o.w / 2, ref.y + ref.h + gap
         elif "above" in o.keys:
             o.x, o.y = ref.cx - o.w / 2, ref.y - gap - o.h
-        elif "in" in o.keys:  # below the frame's label, inset 19 on each side
+        elif "in" in o.keys:  # below the frame's label, inset on each side
             if o.keys.get("_auto"):
-                o.w = ref.w - 38
-            o.x, o.y = ref.x + 19, ref.y + 93
+                o.w = ref.w - 2 * objects.frame_inset
+            o.x, o.y = ref.x + objects.frame_inset, ref.y + objects.frame_top
         if "cx" in o.keys:
             o.x = float(o.keys["cx"]) - o.w / 2
         if "cy" in o.keys:
@@ -580,34 +733,90 @@ def layout(slide: Slide, errors: list[str]):
     for o in list(slide.objs.values()):
         place(o)
 
-    y = BODY_Y + (len(slide.body) * TEXT_PITCH + BLOCK_GAP if slide.body else 0)
+    body = style.body
+    y = body.y + (body_height(parse_body(slide.body), style) + body.block_gap if slide.body else 0)
     for t in slide.tables:
-        layout_table(t, y)
-        y += t.h + BLOCK_GAP
+        layout_table(t, y, style)
+        y += t.h + body.block_gap
 
 
-def layout_table(t: Table, y: float):
+def body_width(style: Style) -> float:
+    return style.slide.width - 2 * style.slide.margin
+
+
+def wrapped_lines(runs: list[Run], pt: float, width: float, style: Style) -> int:
+    """How many lines RUNS take in a text box WIDTH wide that breaks lines between words. An equation is one word."""
+    words = [w for r in runs
+             for w in ([r] if r.math else [dataclasses.replace(r, text=t) for t in re.findall(r"\S+\s*|\s+", r.text)])]
+    lines, used = 1, 0.0
+    for word in words:
+        w = run_width(word, pt, style)
+        trimmed = w if word.math else run_width(dataclasses.replace(word, text=word.text.rstrip()), pt, style)
+        if used and used + trimmed > width:
+            lines, used = lines + 1, 0.0
+        used += w
+    return lines
+
+
+def paragraph_margin(para: Paragraph, style: Style) -> float:
+    """Left margin of the text of PARA. A marker sits one indent to the left of the text."""
+    indent = style.body.indent
+    return (para.level + 1) * indent if para.marker or para.in_item else 0
+
+
+def paragraph_gap(para: Paragraph, previous: Paragraph | None, style: Style) -> float:
+    if previous is None:
+        return 0
+    return style.body.item_gap if para.marker and (previous.marker or previous.in_item) else style.body.paragraph_gap
+
+
+def body_runs(para: Paragraph, style: Style) -> list[list[Run]]:
+    return [parse_inline(line, "regular", style.body.color, style) for line in para.lines]
+
+
+def body_height(paragraphs: list[Paragraph], style: Style) -> float:
+    body = style.body
+    height = 0.0
+    for k, para in enumerate(paragraphs):
+        width = body_width(style) - paragraph_margin(para, style)
+        for runs in body_runs(para, style):
+            height += wrapped_lines(runs, body.size, width, style) * line_height(runs, body.size, body.pitch)
+        height += paragraph_gap(para, paragraphs[k - 1] if k else None, style)
+    return height
+
+
+def set_line_spacing(p, lines: list[list[Run]], pitch: float):
+    """Give the paragraph P the line height PITCH, or Keynote's own line height when one of its LINES holds an
+    equation, so that only the lines with equations grow."""
+    p.line_spacing = 1.0 if any(r.math for runs in lines for r in runs) else Pt(pitch)
+
+
+def layout_table(t: Table, y: float, style: Style):
     """Size each column to its widest cell and each row to its tallest, with the table's top at Y."""
+    ts, text = style.table, style.text
     rows = [t.header] + t.rows
-    t.highlights = {(r, c) for r, row in enumerate(rows) for c, text in enumerate(row) if HIGHLIGHT.fullmatch(text)}
+    t.highlights = {(r, c) for r, row in enumerate(rows) for c, cell in enumerate(row) if HIGHLIGHT.fullmatch(cell)}
 
-    def split(text: str, face: str) -> list[list[Run]]:
-        if m := HIGHLIGHT.fullmatch(text):
-            text = m.group(1)
-        return [parse_inline(part, face, INK) for part in re.split(r"<br\s*/?>", text)]
+    def split(cell: str, face: str) -> list[list[Run]]:
+        if m := HIGHLIGHT.fullmatch(cell):
+            cell = m.group(1)
+        # Keynote drops equations in table cells, so a cell shows its math as text.
+        return [without_math(parse_inline(part, face, style.colors["ink"], style))
+                for part in re.split(r"<br\s*/?>", cell)]
 
     t.cells = [[split(c, "bold" if r == 0 else "regular") for c in row] for r, row in enumerate(rows)]
-    t.widths = [max(runs_width(line, TEXT_PT) for cell in column for line in cell) + 2 * CELL_PAD_X + CELL_SLACK
-                for column in zip(*t.cells)]
-    t.heights = [max(len(cell) for cell in row) * TEXT_PITCH + 2 * CELL_PAD_Y for row in t.cells]
-    t.x, t.y = MARGIN_X, y
+    t.widths = [max(runs_width(line, text.size, style) for cell in column for line in cell) + 2 * ts.cell_pad_x
+                + CELL_SLACK for column in zip(*t.cells)]
+    t.heights = [max(len(cell) for cell in row) * text.pitch + 2 * ts.cell_pad_y for row in t.cells]
+    t.x, t.y = style.slide.margin, y
 
 
-def mark_on(o: Obj, target, errors, slide):
+def mark_on(o: Obj, target, style: Style, errors, slide):
     """Place a highlight rectangle over a substring of a code panel or a text object."""
     sub = o.keys.get("match", "")
     if isinstance(target, Code):
-        g = code_geometry(target)
+        g = code_geometry(target, style)
+        pad, pitch = style.code.mark_pad, style.code.pitch
         row = int(o.keys.get("line", 0)) - 1 if "line" in o.keys else next(
             (i for i, r in enumerate(g["rows"]) if sub in r), -1)
         if row < 0:
@@ -616,41 +825,45 @@ def mark_on(o: Obj, target, errors, slide):
             return
         col = g["rows"][row].find(sub) if sub else 0
         n = len(sub) if sub else len(g["rows"][row])
-        o.x = target.x + g["pad"] + g["num_w"] + col * g["cw"] - 13
-        o.y = target.y + g["top"] + row * CODE_PITCH - 13
-        o.w, o.h = n * g["cw"] + 26, CODE_PITCH + 26
+        o.x = target.x + g["pad"] + g["num_w"] + col * g["cw"] - pad
+        o.y = target.y + g["top"] + row * pitch - pad
+        o.w, o.h = n * g["cw"] + 2 * pad, pitch + 2 * pad
     elif isinstance(target, Obj):
-        lines = [l for l in target.text.split("\\n")]
+        lines = split_lines(target.text)
         row = next((i for i, l in enumerate(lines) if sub in l), -1)
         if row < 0:
             errors.append(f"line {slide.line}: {o.id}: {sub!r} not found in {target.id}")
             return
-        full = target.lines()[row]
-        prefix = parse_inline(lines[row][:lines[row].find(sub)], "mono" if target.mono else "medium", INK, target.mono)
-        part = parse_inline(sub, "mono" if target.mono else "medium", INK, target.mono)
-        line_w = runs_width(full, target.pt)
-        if KINDS[target.kind][5] == "ctr" and "left" not in target.flags:
+        look, mono, pt = target.look(style), target.is_mono(style), target.pt(style)
+        face = "mono" if mono else "medium"
+        ink = style.colors["ink"]
+        full = target.lines(style)[row]
+        prefix = parse_inline(lines[row][:lines[row].find(sub)], face, ink, style, mono)
+        part = parse_inline(sub, face, ink, style, mono)
+        line_w = runs_width(full, pt, style)
+        if look.align == "ctr" and "left" not in target.flags:
             start = target.cx - line_w / 2
         else:
-            start = target.x + (0 if target.kind in ("text", "note") else PAD_X)
-        o.x = start + runs_width(prefix, target.pt) - 6
-        o.w = runs_width(part, target.pt) + 12
-        o.y, o.h = target.row_top(row) - 4, target.pitch + 8
+            start = target.x + look.inset
+        px, py = style.objects.mark_pad_x, style.objects.mark_pad_y
+        o.x = start + runs_width(prefix, pt, style) - px
+        o.w = runs_width(part, pt, style) + 2 * px
+        o.y, o.h = target.row_top(row, style) - py, target.pitch(style) + 2 * py
     o.flags.add("square")
 
 
 # ---------------------------------------------------------------- arrows
 
 
-def port(o: Obj, side: str):
+def port(o: Obj, side: str, gap: float):
     side, _, pos = side.partition(":")
     f = float(pos) if pos else None
     along = lambda lo, span: lo + span / 2 if f is None else (f if f > 1 else lo + span * f)
     return {
-        "right": (o.x + o.w + GAP, along(o.y, o.h)),
-        "left": (o.x - GAP, along(o.y, o.h)),
-        "bottom": (along(o.x, o.w), o.y + o.h + GAP),
-        "top": (along(o.x, o.w), o.y - GAP),
+        "right": (o.x + o.w + gap, along(o.y, o.h)),
+        "left": (o.x - gap, along(o.y, o.h)),
+        "bottom": (along(o.x, o.w), o.y + o.h + gap),
+        "top": (along(o.x, o.w), o.y - gap),
     }[side], side
 
 
@@ -662,36 +875,38 @@ def default_sides(a: Obj, b: Obj):
     return ("bottom", "top") if b.y >= a.y + a.h else ("top", "bottom")
 
 
-def route(slide: Slide, e: Edge):
+def edge_ends(slide: Slide, e: Edge, gap: float):
+    """The start and end points of arrow E, each with the side of its object it leaves or enters."""
     a, b = slide.objs[e.src], slide.objs[e.dst]
     s_out, s_in = default_sides(a, b)
-    (x1, y1), so = port(a, e.keys.get("out", s_out))
-    (x2, y2), si = port(b, e.keys.get("in", s_in))
+    return port(a, e.keys.get("out", s_out), gap), port(b, e.keys.get("in", s_in), gap)
+
+
+def route(slide: Slide, e: Edge, style: Style):
+    gap = style.arrow(e.style.split()).gap
+    ((x1, y1), so), ((x2, y2), si) = edge_ends(slide, e, gap)
     horiz = lambda s: s in ("left", "right")
     if horiz(so) and horiz(si):
         if abs(y1 - y2) < 1:
             return [(x1, y1), (x2, y2)]
-        xm = float(e.keys["bend"]) if "bend" in e.keys else shared_bend(slide, e, "x")
+        xm = float(e.keys["bend"]) if "bend" in e.keys else shared_bend(slide, e, "x", style)
         return [(x1, y1), (xm, y1), (xm, y2), (x2, y2)]
     if not horiz(so) and not horiz(si):
         if abs(x1 - x2) < 1:
             return [(x1, y1), (x2, y2)]
-        ym = float(e.keys["bend"]) if "bend" in e.keys else shared_bend(slide, e, "y")
+        ym = float(e.keys["bend"]) if "bend" in e.keys else shared_bend(slide, e, "y", style)
         return [(x1, y1), (x1, ym), (x2, ym), (x2, y2)]
     if horiz(so):
         return [(x1, y1), (x2, y1), (x2, y2)]
     return [(x1, y1), (x1, y2), (x2, y2)]
 
 
-def shared_bend(slide: Slide, e: Edge, axis: str):
+def shared_bend(slide: Slide, e: Edge, axis: str, style: Style):
     """Arrows declared on one line bend at one coordinate, so fan-outs and merges share a trunk."""
     group = [g for g in slide.edges if g.keys.get("group") == e.keys.get("group")]
     pts = []
     for g in group:
-        a, b = slide.objs[g.src], slide.objs[g.dst]
-        s_out, s_in = default_sides(a, b)
-        p1, _ = port(a, g.keys.get("out", s_out))
-        p2, _ = port(b, g.keys.get("in", s_in))
+        (p1, _), (p2, _) = edge_ends(slide, g, style.arrow(g.style.split()).gap)
         pts.append((p1, p2))
     i = 0 if axis == "x" else 1
     if len({p1 for p1, _ in pts}) == 1:  # fan-out from one port: bend near the source
@@ -704,6 +919,7 @@ def shared_bend(slide: Slide, e: Edge, axis: str):
 
 P = lambda v: Emu(int(round(v * 12700)))
 NO_TABLE_STYLE = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # PowerPoint's "No Style, No Grid"
+ALIGNMENT = {"ctr": PP_ALIGN.CENTER, "l": PP_ALIGN.LEFT, "r": PP_ALIGN.RIGHT}
 
 
 def set_alpha(spPr, alpha):
@@ -711,15 +927,15 @@ def set_alpha(spPr, alpha):
     etree.SubElement(clr, qn("a:alpha")).set("val", str(int(alpha * 100000)))
 
 
-def style_line(shape, color, width, head=False, dots=False):
+def style_line(shape, color, width, head=False, dash=None):
     ln = shape.line._get_or_add_ln()
     for child in list(ln):
         ln.remove(child)
     ln.set("w", str(int(width * 12700)))
     fill = etree.SubElement(ln, qn("a:solidFill"))
     etree.SubElement(fill, qn("a:srgbClr")).set("val", color)
-    if dots:
-        etree.SubElement(ln, qn("a:prstDash")).set("val", "sysDot")
+    if dash:
+        etree.SubElement(ln, qn("a:prstDash")).set("val", dash)
     if head:
         t = etree.SubElement(ln, qn("a:tailEnd"))
         t.set("type", "triangle")
@@ -727,115 +943,291 @@ def style_line(shape, color, width, head=False, dots=False):
         t.set("len", "lg")
 
 
-def write_runs(tf, lines: list[list[Run]], pt: float, pitch: float, align: str, track: float = 0):
+def add_math(p, r: Run, pt: float, style: Style):
+    """Append the equation of the math run R to the paragraph P."""
+    make = latex.display if r.math == "display" else latex.omml
+    element, _ = make(r.text, pt, r.color, lambda name: style.colors.get(name))
+    holder = latex.wrap_a14(element)
+    end = p._p.find(qn("a:endParaRPr"))
+    if end is None:
+        p._p.append(holder)
+    else:
+        end.addprevious(holder)
+
+
+def add_runs(p, runs: list[Run], pt: float, style: Style, track: float = 0):
+    """Append RUNS to the paragraph P."""
+    for r in runs:
+        if r.math:
+            add_math(p, r, pt, style)
+            continue
+        face = style.fonts[r.face]
+        run = p.add_run()
+        run.text = r.text
+        run.font.name, run.font.bold, run.font.size = face.family, face.bold, Pt(pt)
+        if face.italic:
+            run.font.italic = True
+        run.font.color.rgb = RGBColor.from_string(r.color)
+        if r.sub or r.sup:
+            run._r.get_or_add_rPr().set("baseline", "-25000" if r.sub else "30000")
+        if track:
+            run._r.get_or_add_rPr().set("spc", str(int(track * 100)))
+
+
+def write_runs(tf, lines: list[list[Run]], pt: float, pitch: float, align: str, style: Style, track: float = 0):
     tf.word_wrap = False
     tf.auto_size = MSO_AUTO_SIZE.NONE
     for k, runs in enumerate(lines or [[]]):
         p = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
-        p.alignment = {"ctr": PP_ALIGN.CENTER, "l": PP_ALIGN.LEFT, "r": PP_ALIGN.RIGHT}[align]
-        p.line_spacing = Pt(pitch)
+        p.alignment = ALIGNMENT[align]
+        set_line_spacing(p, [runs], pitch)
         p.space_before = p.space_after = Pt(0)  # the template adds paragraph spacing
-        for r in runs:
-            fam, bold, _, _ = FONTS[r.face]
-            run = p.add_run()
-            run.text = r.text
-            run.font.name, run.font.bold, run.font.size = fam, bold, Pt(pt)
-            run.font.color.rgb = RGBColor.from_string(r.color)
-            if r.sub:
-                run._r.get_or_add_rPr().set("baseline", "-25000")
-            if track:
-                run._r.get_or_add_rPr().set("spc", str(int(track * 100)))
+        add_runs(p, runs, pt, style, track)
 
 
-def add_text(slide, x, y, w, h, lines, pt, pitch, align="l", anchor=MSO_ANCHOR.TOP, track=0):
+BULLET_SUCCESSORS = ("tabLst", "defRPr", "extLst")  # elements that follow the bullet settings in a paragraph's pPr
+BULLET_SETTINGS = ("buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum",
+                   "buChar", "buBlip")
+
+
+def set_bullet(pPr, para: Paragraph | None, style: Style):
+    """Replace the bullet settings of the paragraph properties pPr with the marker of PARA, or with no marker when
+    PARA is None or has none."""
+    for child in list(pPr):
+        if etree.QName(child).localname in BULLET_SETTINGS:
+            pPr.remove(child)
+    body = style.body
+    settings = []
+    if para is not None and para.marker:
+        clr = etree.Element(qn("a:buClr"))
+        etree.SubElement(clr, qn("a:srgbClr")).set("val", body.bullet_color)
+        size = etree.Element(qn("a:buSzPct"))
+        size.set("val", str(int(body.bullet_size * 100000)))
+        settings += [clr, size, etree.Element(qn("a:buFontTx"))]
+        if para.marker == "number":
+            number = etree.Element(qn("a:buAutoNum"))
+            number.set("type", para.number_style)
+            number.set("startAt", str(para.start))
+            settings.append(number)
+        else:
+            char = etree.Element(qn("a:buChar"))
+            char.set("char", body.bullets[para.level % len(body.bullets)])
+            settings.append(char)
+    else:
+        settings.append(etree.Element(qn("a:buNone")))
+    successor = next((c for c in pPr if etree.QName(c).localname in BULLET_SUCCESSORS), None)
+    for el in settings:
+        if successor is None:
+            pPr.append(el)
+        else:
+            successor.addprevious(el)
+
+
+def write_body(tf, paragraphs: list[Paragraph], style: Style):
+    """The body paragraphs, each line after the first following a line break."""
+    body = style.body
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    for k, para in enumerate(paragraphs):
+        p = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
+        p.level = para.level
+        p.alignment = PP_ALIGN.LEFT
+        set_line_spacing(p, body_runs(para, style), body.pitch)
+        p.space_before = Pt(paragraph_gap(para, paragraphs[k - 1] if k else None, style))
+        p.space_after = Pt(0)
+        pPr = p._p.get_or_add_pPr()
+        pPr.set("marL", str(P(paragraph_margin(para, style))))
+        pPr.set("indent", str(P(-body.indent if para.marker else 0)))
+        set_bullet(pPr, para, style)
+        for i, runs in enumerate(body_runs(para, style)):
+            if i:
+                p._p.add_br().get_or_add_rPr().set("sz", str(int(body.size * 100)))
+            add_runs(p, runs, body.size, style)
+
+
+def add_text(slide, x, y, w, h, lines, pt, pitch, style: Style, align="l", anchor=MSO_ANCHOR.TOP, track=0):
     tb = slide.shapes.add_textbox(P(x), P(y), P(w), P(h))
     tf = tb.text_frame
     for m in ("left", "right", "top", "bottom"):
         setattr(tf, f"margin_{m}", 0)
     tf.vertical_anchor = anchor
-    write_runs(tf, lines, pt, pitch, align, track)
+    write_runs(tf, lines, pt, pitch, align, style, track)
     return tb
 
 
-def add_path(s, pts, color, width, head=False, dots=False):
+def add_path(s, pts, color, width, head=False, dash=None):
     """An open path through PTS, drawn as a freeform shape."""
     fb = s.shapes.build_freeform(P(pts[0][0]), P(pts[0][1]), scale=1.0)
     fb.add_line_segments([(P(x), P(y)) for x, y in pts[1:]], close=False)
     sh = fb.convert_to_shape()
     sh.fill.background()
     sh.shadow.inherit = False
-    style_line(sh, color, width, head=head, dots=dots)
+    style_line(sh, color, width, head=head, dash=dash)
 
 
-def add_infer(s, o: Obj):
+def add_infer(s, o: Obj, style: Style):
     """An inference rule: premise lines, a bar as wide as the object, the conclusion, and the label right of the bar."""
-    *premises, conclusion = o.lines() or [[]]
+    objects = style.objects
+    pt, pitch = o.pt(style), o.pitch(style)
+    *premises, conclusion = o.lines(style) or [[]]
     if premises:
-        add_text(s, o.x, o.row_top(0), o.w, len(premises) * o.pitch, premises, o.pt, o.pitch, "ctr")
-    last = o.row_top(len(premises))
-    bar_y = last - INFER_GAP / 2
-    add_path(s, [(o.x, bar_y), (o.x + o.w, bar_y)], INK, RULE_STROKE)
-    add_text(s, o.x, last, o.w, o.pitch, [conclusion], o.pt, o.pitch, "ctr")
+        add_text(s, o.x, o.row_top(0, style), o.w, len(premises) * pitch, premises, pt, pitch, style, "ctr")
+    last = o.row_top(len(premises), style)
+    bar_y = last - objects.infer_gap / 2
+    add_path(s, [(o.x, bar_y), (o.x + o.w, bar_y)], o.look(style).color, objects.infer_rule)
+    add_text(s, o.x, last, o.w, pitch, [conclusion], pt, pitch, style, "ctr")
     if label := o.keys.get("label"):
-        runs = [Run(label, "regular", GRAY)]
-        add_text(s, o.x + o.w + GAP, bar_y - CODE_PITCH / 2, runs_width(runs, CAPTION_PT) + 10, CODE_PITCH, [runs],
-                 CAPTION_PT, CODE_PITCH, anchor=MSO_ANCHOR.MIDDLE)
+        runs = [Run(label, "regular", objects.label_color)]
+        height = style.code.pitch
+        add_text(s, o.x + o.w + objects.label_gap, bar_y - height / 2,
+                 runs_width(runs, objects.label_size, style) + 10, height, [runs], objects.label_size, height, style,
+                 anchor=MSO_ANCHOR.MIDDLE)
 
 
-def add_obj(s, o: Obj):
-    if o.kind == "infer":
-        add_infer(s, o)
+def add_obj(s, o: Obj, style: Style):
+    look = o.look(style)
+    if look.rule:
+        add_infer(s, o, style)
         return
-    fill, alpha, line, color, face, align = KINDS[o.kind]
-    if "left" in o.flags:
-        align = "l"
-    has_shape = fill or line
-    if not has_shape:
-        x = o.x + (PAD_X if align == "l" and o.kind not in ("text", "note") else 0)
-        add_text(s, x, o.y + PAD_Y, o.w, o.h - 2 * PAD_Y, o.lines(), o.pt, o.pitch, align)
+    align = "l" if "left" in o.flags else look.align
+    pt, pitch = o.pt(style), o.pitch(style)
+    if not look.has_shape:
+        x = o.x + (look.inset if align == "l" else 0)
+        pad_y = style.objects.pad_y
+        lines = o.lines(style)
+        if look.math:  # Keynote keeps the top of an equation and shrinks its box to the equation
+            h = sum(line_height(r, pt, pitch) for r in lines) / 1.15
+            add_text(s, x, o.cy - h / 2, o.w, h, lines, pt, pitch, style, align)
+            return
+        add_text(s, x, o.y + pad_y, o.w, o.h - 2 * pad_y, lines, pt, pitch, style, align)
         return
-    rounded = "square" not in o.flags
+    rounded = look.radius > 0 and "square" not in o.flags
     sh = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE, P(o.x), P(o.y), P(o.w), P(o.h))
     if rounded:
-        sh.adjustments[0] = RADIUS / min(o.w, o.h)
-    if fill:
+        sh.adjustments[0] = look.radius / min(o.w, o.h)
+    if look.fill:
         sh.fill.solid()
-        sh.fill.fore_color.rgb = RGBColor.from_string(fill)
-        if alpha:
-            set_alpha(sh.fill._xPr, alpha)
+        sh.fill.fore_color.rgb = RGBColor.from_string(look.fill)
+        if look.fill_alpha < 1:
+            set_alpha(sh.fill._xPr, look.fill_alpha)
     else:
         sh.fill.background()
-    if line:
-        style_line(sh, line, STROKE)
+    if look.line:
+        style_line(sh, look.line, look.line_width, dash=look.line_dash)
     else:
         sh.line.fill.background()
     sh.shadow.inherit = False
     tf = sh.text_frame
     for m in ("left", "right"):
-        setattr(tf, f"margin_{m}", P(PAD_X if align == "l" else 4))
-    tf.margin_top = P(16 if "top" in o.flags or o.kind == "frame" else 0)
+        setattr(tf, f"margin_{m}", P(look.inset if align == "l" else 4))
+    top = "top" in o.flags or look.anchor == "top"
+    tf.margin_top = P(style.objects.top_inset if top else 0)
     tf.margin_bottom = 0
-    tf.vertical_anchor = MSO_ANCHOR.TOP if ("top" in o.flags or o.kind == "frame") else MSO_ANCHOR.MIDDLE
-    write_runs(tf, o.lines(), o.pt, o.pitch, align)
+    tf.vertical_anchor = MSO_ANCHOR.TOP if top else MSO_ANCHOR.MIDDLE
+    write_runs(tf, o.lines(style), pt, pitch, align, style)
 
 
-def add_edge(s, slide: Slide, e: Edge):
-    color = CORAL_LINE if ("hi" in e.style or "dots" in e.style) else RULE
-    add_path(s, route(slide, e), color, ARROW_STROKE, head=e.head, dots="dots" in e.style)
+def add_edge(s, slide: Slide, e: Edge, style: Style):
+    look = style.arrow(e.style.split())
+    add_path(s, route(slide, e, style), look.color, look.width, head=e.head and look.head, dash=look.dash)
 
 
-def add_cell_border(tcPr, side: str, color: str | None):
+SITES = {"top": 0, "left": 1, "bottom": 2, "right": 3}  # connection sites of a rectangle in PowerPoint
+
+
+def overlap(lo1: float, span1: float, lo2: float, span2: float) -> bool:
+    return lo1 < lo2 + span2 and lo2 < lo1 + span1
+
+
+def connector_plan(slide: Slide, e: Edge, style: Style) -> tuple[str, str, str, float | None] | None:
+    """The start side, end side, preset geometry, and bend of a Keynote connection line that draws arrow E along
+    the route md-to-key gives it, or None when Keynote would route the line another way.
+
+    Keynote routes a connection line itself. A straight line runs between the centers of its boxes. A line with
+    corners leaves and enters through the middles of the sides, and Keynote keeps a vertical route only between boxes
+    whose horizontal extents overlap, and a horizontal route only between boxes whose horizontal extents do not. A
+    connection line cannot start at a point given as a fraction of a side, and it cannot join an inference rule,
+    which is several shapes."""
+    a, b = slide.objs[e.src], slide.objs[e.dst]
+    if a.look(style).rule or b.look(style).rule or ":" in e.keys.get("out", "") + e.keys.get("in", ""):
+        return None
+    ((_, _), so), ((_, _), si) = edge_ends(slide, e, 0)
+    points = route(slide, e, style)
+    horiz = so in ("left", "right")
+    if len(points) == 2:
+        aligned = abs(a.cy - b.cy) <= 1 if horiz else abs(a.cx - b.cx) <= 1
+        return (so, si, "straightConnector1", None) if aligned else None
+    if len(points) == 3:
+        return so, si, "bentConnector2", None
+    (x1, y1), _ = port(a, so, 0)
+    (x2, y2), _ = port(b, si, 0)
+    xs_overlap = overlap(a.x, a.w, b.x, b.w)
+    if so != si and (xs_overlap if horiz else not xs_overlap):
+        return None
+    start, end, bend = (x1, x2, points[1][0]) if horiz else (y1, y2, points[1][1])
+    if abs(end - start) < 1:
+        return None
+    return so, si, "bentConnector3", (bend - start) / (end - start)
+
+
+def add_connector(s, slide: Slide, e: Edge, plan, ids: dict[str, int], style: Style):
+    """A connection line for arrow E that joins the shapes IDS gives for its objects, along PLAN from
+    connector_plan. Keynote keeps the line attached to its shapes when they move."""
+    side_out, side_in, preset, bend = plan
+    (x1, y1), _ = port(slide.objs[e.src], side_out, 0)
+    (x2, y2), _ = port(slide.objs[e.dst], side_in, 0)
+    shape = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 0, 0)
+    el = shape._element
+    names = el.find(qn("p:nvCxnSpPr")).find(qn("p:cNvCxnSpPr"))
+    for tag, oid, side in (("a:stCxn", e.src, side_out), ("a:endCxn", e.dst, side_in)):
+        end = etree.SubElement(names, qn(tag))
+        end.set("id", str(ids[oid]))
+        end.set("idx", str(SITES[side]))
+    # A route that starts vertically is a horizontal connector turned a quarter turn about its center, so its frame
+    # swaps width and height, and its flips turn with it.
+    x, y, w, h = min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1)
+    vertical = side_out in ("top", "bottom") and preset != "straightConnector1"
+    xfrm = el.spPr.find(qn("a:xfrm"))
+    xfrm.attrib.clear()
+    if vertical:
+        xfrm.set("rot", "5400000")
+        flips = {"flipH": y2 < y1, "flipV": x1 < x2}
+        off, ext = (x + w / 2 - h / 2, y + h / 2 - w / 2), (h, w)
+    else:
+        flips = {"flipH": x2 < x1, "flipV": y2 < y1}
+        off, ext = (x, y), (w, h)
+    for flip, on in flips.items():
+        if on:
+            xfrm.set(flip, "1")
+    xfrm.find(qn("a:off")).set("x", str(P(off[0])))
+    xfrm.find(qn("a:off")).set("y", str(P(off[1])))
+    xfrm.find(qn("a:ext")).set("cx", str(P(ext[0])))
+    xfrm.find(qn("a:ext")).set("cy", str(P(ext[1])))
+    geometry = el.spPr.find(qn("a:prstGeom"))
+    geometry.set("prst", preset)
+    if bend is not None:
+        adj = etree.SubElement(geometry.find(qn("a:avLst")), qn("a:gd"))
+        adj.set("name", "adj1")
+        adj.set("fmla", f"val {int(round(bend * 100000))}")
+    look = style.arrow(e.style.split())
+    style_line(shape, look.color, look.width, head=e.head and look.head, dash=look.dash)
+    shape.name = f"md-to-key arrow {e.src} {e.dst}"
+    return shape
+
+
+def add_cell_border(tcPr, side: str, color: str | None, width: float = 0):
     """Border SIDE of a table cell, one of L, R, T and B, or no border when COLOR is None."""
     ln = etree.SubElement(tcPr, qn(f"a:ln{side}"))
     if color is None:
         etree.SubElement(ln, qn("a:noFill"))
         return
-    ln.set("w", str(int(RULE_STROKE * 12700)))
+    ln.set("w", str(int(width * 12700)))
     etree.SubElement(etree.SubElement(ln, qn("a:solidFill")), qn("a:srgbClr")).set("val", color)
 
 
-def add_table(s, t: Table):
-    """A table with a black rule under the header, a gray rule under every other row, and no other borders."""
+def add_table(s, t: Table, style: Style):
+    """A table with a rule under the header, a lighter rule under every other row, and no other borders."""
+    ts = style.table
     table = s.shapes.add_table(len(t.cells), len(t.widths), P(t.x), P(t.y), P(t.w), P(t.h)).table
     table._tbl.tblPr.set("bandRow", "0")
     table._tbl.tblPr.find(qn("a:tableStyleId")).text = NO_TABLE_STYLE
@@ -843,77 +1235,91 @@ def add_table(s, t: Table):
         column.width = P(w)
     for row, h in zip(table.rows, t.heights):
         row.height = P(h)
-    rule_below = lambda r: INK if r == 0 else RULE
+    rule_below = lambda r: ts.header_rule if r == 0 else ts.row_rule
+    highlight = style.kinds[ts.highlight]
     for r, row in enumerate(t.cells):
         for c, (lines, align) in enumerate(zip(row, t.aligns)):
             cell = table.cell(r, c)
-            write_runs(cell.text_frame, lines, TEXT_PT, TEXT_PITCH, align)
+            write_runs(cell.text_frame, lines, style.text.size, style.text.pitch, align, style)
             # Keynote insets cell text by the smallest of the four cell margins on every side.
             # The wider side padding is therefore a first-line indent and a right indent, which Keynote keeps
             # while it drops a left indent. Each line of a cell is its own paragraph.
             for p in cell.text_frame.paragraphs:
                 pPr = p._p.get_or_add_pPr()
-                pPr.set("indent", str(P(CELL_PAD_X - CELL_PAD_Y)))
-                pPr.set("marR", str(P(CELL_PAD_X - CELL_PAD_Y)))
-            cell.margin_left = cell.margin_right = cell.margin_top = cell.margin_bottom = P(CELL_PAD_Y)
+                pPr.set("indent", str(P(ts.cell_pad_x - ts.cell_pad_y)))
+                pPr.set("marR", str(P(ts.cell_pad_x - ts.cell_pad_y)))
+            cell.margin_left = cell.margin_right = cell.margin_top = cell.margin_bottom = P(ts.cell_pad_y)
             cell.vertical_anchor = MSO_ANCHOR.MIDDLE
             tcPr = cell._tc.get_or_add_tcPr()
             add_cell_border(tcPr, "L", None)
             add_cell_border(tcPr, "R", None)
-            add_cell_border(tcPr, "T", rule_below(r - 1) if r > 0 else None)
-            add_cell_border(tcPr, "B", rule_below(r))
-            if (r, c) in t.highlights:
+            add_cell_border(tcPr, "T", rule_below(r - 1) if r > 0 else None, ts.rule_width)
+            add_cell_border(tcPr, "B", rule_below(r), ts.rule_width)
+            if (r, c) in t.highlights and highlight.fill:
                 cell.fill.solid()
-                cell.fill.fore_color.rgb = RGBColor.from_string(SALMON)
-                set_alpha(tcPr, SALMON_ALPHA)
+                cell.fill.fore_color.rgb = RGBColor.from_string(highlight.fill)
+                if highlight.fill_alpha < 1:
+                    set_alpha(tcPr, highlight.fill_alpha)
             else:
                 cell.fill.background()
 
 
-def cover_lines(title: str) -> list[list[Run]]:
-    """The cover title in bold, wrapped to the slide width. A part up to the first colon gets its own gray line."""
+def title_tracking(style: Style) -> float:
+    return style.title.tracking * style.title.size
+
+
+def cover_lines(title: str, style: Style) -> list[list[Run]]:
+    """The cover title in bold, wrapped to the slide width. A part up to the first colon gets its own line."""
+    ink, size, track = style.title.color, style.title.size, title_tracking(style)
     name, colon, rest = title.partition(": ")
-    lines = [[Run(name + ":", "bold", GRAY)]] if colon else []
-    width = lambda text: runs_width([Run(text, "bold", INK)], TITLE_PT) + TITLE_TRACK * len(text)
+    lines = [[Run(name + ":", "bold", style.cover.name_color)]] if colon else []
+    width = lambda text: runs_width([Run(text, "bold", ink)], size, style) + track * len(text)
     line = ""
     for word in (rest if colon else title).split():
-        if line and width(f"{line} {word}") > W - 2 * MARGIN_X:
-            lines.append(parse_inline(line, "bold", INK))
+        if line and width(f"{line} {word}") > style.slide.width - 2 * style.slide.margin:
+            lines.append(parse_inline(line, "bold", ink, style))
             line = word
         else:
             line = f"{line} {word}".strip()
-    return lines + [parse_inline(line, "bold", INK)]
+    return lines + [parse_inline(line, "bold", ink, style)]
 
 
-def add_cover(s, sl: Slide):
+def add_cover(s, sl: Slide, style: Style):
     """The title and the byline as one block, centered vertically."""
-    title = cover_lines(sl.title)
-    title_h = len(title) * TITLE_PT * 1.2
-    byline_h = len(sl.body) * TEXT_PITCH
-    y = (H - title_h - (COVER_GAP + byline_h if sl.body else 0)) / 2
-    add_text(s, MARGIN_X, y, W - 2 * MARGIN_X, title_h, title, TITLE_PT, TITLE_PT * 1.2, track=TITLE_TRACK)
-    if sl.body:
-        add_text(s, MARGIN_X, y + title_h + COVER_GAP, W - 2 * MARGIN_X, byline_h,
-                 [parse_inline(b, "regular", INK) for b in sl.body], TEXT_PT, TEXT_PITCH)
+    margin, width = style.slide.margin, style.slide.width - 2 * style.slide.margin
+    title = cover_lines(sl.title, style)
+    pitch = style.title.size * style.title.pitch
+    title_h = len(title) * pitch
+    byline = [b.strip() for b in sl.body if b.strip()]
+    byline_h = len(byline) * style.body.pitch
+    y = (style.slide.height - title_h - (style.cover.gap + byline_h if byline else 0)) / 2
+    add_text(s, margin, y, width, title_h, title, style.title.size, pitch, style, track=title_tracking(style))
+    if byline:
+        add_text(s, margin, y + title_h + style.cover.gap, width, byline_h,
+                 [parse_inline(b, "regular", style.body.color, style) for b in byline], style.body.size,
+                 style.body.pitch, style)
 
 
-def add_code(s, c: Code):
-    g = code_geometry(c)
+def add_code(s, c: Code, style: Style):
+    cs = style.code
+    g = code_geometry(c, style)
     panel = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, P(c.x), P(c.y), P(c.w), P(c.h))
-    panel.adjustments[0] = 24 / min(c.w, c.h)
+    panel.adjustments[0] = cs.radius / min(c.w, c.h)
     panel.fill.solid()
-    panel.fill.fore_color.rgb = RGBColor.from_string(RULE)
-    set_alpha(panel.fill._xPr, CODE_BG_ALPHA)
+    panel.fill.fore_color.rgb = RGBColor.from_string(cs.background)
+    set_alpha(panel.fill._xPr, cs.background_alpha)
     panel.line.fill.background()
     panel.shadow.inherit = False
     if c.caption:
-        add_text(s, c.x + g["pad"] + 5, c.y + 31, c.w - 2 * g["pad"], 60, [[Run(c.caption, "regular", GRAY)]], CAPTION_PT, CODE_PITCH)
+        add_text(s, c.x + g["pad"] + 5, c.y + cs.caption_top, c.w - 2 * g["pad"], 60,
+                 [[Run(c.caption, "regular", cs.caption_color)]], cs.caption_size, cs.pitch, style)
     width = len(str(len(g["rows"])))
     lines = []
     for i, row in enumerate(g["rows"]):
-        runs = [Run(f"{i + 1:>{width}} ", "mono", RULE)] if c.numbers else []
-        lines.append(runs + highlight(row))
-    add_text(s, c.x + g["pad"], c.y + g["top"], c.w - g["pad"], len(g["rows"]) * CODE_PITCH, lines, CODE_PT, CODE_PITCH)
+        runs = [Run(f"{i + 1:>{width}} ", "mono", cs.line_numbers)] if c.numbers else []
+        lines.append(runs + highlight(row, style))
+    add_text(s, c.x + g["pad"], c.y + g["top"], c.w - g["pad"], len(g["rows"]) * cs.pitch, lines, cs.size, cs.pitch,
+             style)
 
 
 def named(s, name: str, add, *args, **kwargs):
@@ -924,40 +1330,147 @@ def named(s, name: str, add, *args, **kwargs):
         shape.name = f"md-to-key {name}"
 
 
-def make_deck(slides: list[Slide]) -> Presentation:
+def fill_placeholder(ph, x: float, y: float, w: float, h: float):
+    """Place the placeholder PH at X, Y with size W x H, with its text at the top and no inset."""
+    ph.left, ph.top, ph.width, ph.height = P(x), P(y), P(w), P(h)
+    tf = ph.text_frame
+    for m in ("left", "right", "top", "bottom"):
+        setattr(tf, f"margin_{m}", 0)
+    tf.vertical_anchor = MSO_ANCHOR.TOP
+    return tf
+
+
+def add_title(s, sl: Slide, style: Style):
+    # A text box rather than the title placeholder, because Keynote rounds the character spacing of placeholder
+    # text to whole points.
+    ts = style.title
+    add_text(s, style.slide.margin, ts.y, body_width(style), 100, [parse_inline(sl.title, "regular", ts.color, style)],
+             ts.size, ts.size * ts.pitch, style, track=title_tracking(style))
+
+
+def set_body(ph, sl: Slide, style: Style):
+    """Write the body of SL into the body placeholder PH."""
+    paragraphs = parse_body(sl.body)
+    tf = fill_placeholder(ph, style.slide.margin, style.body.y, body_width(style), body_height(paragraphs, style))
+    write_body(tf, paragraphs, style)
+
+
+def style_master(prs, style: Style):
+    """Give the slide master the title and body of the stylesheet, so that text typed into a new slide in Keynote
+    matches the slides md-to-key makes. A body paragraph has no bullet unless it is a list item, which carries its
+    own, because Keynote's PowerPoint export leaves out a paragraph's missing bullet."""
+    master = prs.slide_master.element
+    body, ts = style.body, style.title
+    styles = master.find(qn("p:txStyles"))
+
+    def set_level(pPr, pitch: float, before: float, size: float, color: str, bold: str, spacing: float = 0):
+        for child in list(pPr):
+            if etree.QName(child).localname in ("lnSpc", "spcBef"):
+                pPr.remove(child)
+        for tag, val in (("a:spcBef", before), ("a:lnSpc", pitch)):
+            el = etree.Element(qn(tag))
+            etree.SubElement(el, qn("a:spcPts")).set("val", str(int(val * 100)))
+            pPr.insert(0, el)
+        set_bullet(pPr, None, style)
+        rpr = pPr.find(qn("a:defRPr"))
+        rpr.set("sz", str(int(size * 100)))
+        rpr.set("b", bold)
+        rpr.set("spc", str(int(spacing * 100)))
+        rpr.find(qn("a:solidFill")).find(qn("a:srgbClr")).set("val", color)
+
+    for k in range(1, 10):
+        pPr = styles.find(qn("p:bodyStyle")).find(qn(f"a:lvl{k}pPr"))
+        pPr.set("marL", str(P((k - 1) * body.indent)))
+        pPr.set("indent", "0")
+        set_level(pPr, body.pitch, body.paragraph_gap, body.size, body.color, "0")
+        title = styles.find(qn("p:titleStyle")).find(qn(f"a:lvl{k}pPr"))
+        set_level(title, ts.size * ts.pitch, 0, ts.size, ts.color, "0", title_tracking(style))
+    for sp in master.iter(qn("p:sp")):
+        ph = sp.find(".//" + qn("p:ph"))
+        kind = ph.get("type") if ph is not None else None
+        if kind not in ("title", "body"):
+            continue
+        y = ts.y if kind == "title" else body.y
+        h = 100 if kind == "title" else style.slide.content_bottom - body.y
+        xfrm = sp.find(qn("p:spPr")).find(qn("a:xfrm"))
+        xfrm.find(qn("a:off")).set("x", str(P(style.slide.margin)))
+        xfrm.find(qn("a:off")).set("y", str(P(y)))
+        xfrm.find(qn("a:ext")).set("cx", str(P(body_width(style))))
+        xfrm.find(qn("a:ext")).set("cy", str(P(h)))
+        body_pr = sp.find(qn("p:txBody")).find(qn("a:bodyPr"))
+        for side in ("lIns", "tIns", "rIns", "bIns"):
+            body_pr.set(side, "0")
+
+
+def add_footer(s, sl: Slide, n: int, total: int, style: Style):
+    fs = style.footer
+    if sl.section:
+        named(s, "section", add_text, style.slide.margin, fs.y, 900, 60,
+              [[Run(sl.section, "bold", fs.section_color)]], fs.section_size, fs.section_pitch, style)
+    if not sl.cover:
+        runs = [Run(str(n), "bold", fs.page_color), Run(" / ", "bold", fs.page_separator_color),
+                Run(str(total), "bold", fs.page_color)]
+        named(s, "page", add_text, style.slide.width - fs.page_margin - 400, fs.y + 4, 400, 50, [runs], fs.page_size,
+              fs.page_pitch, style, "r")
+
+
+def make_deck(slides: list[Slide], style: Style) -> Presentation:
+    """The deck of SLIDES. A slide other than the cover takes the layout Title & Bullets, with its body, when it has
+    one, in the body placeholder."""
     prs = Presentation(str(TEMPLATE))
     for sid in list(prs.slides._sldIdLst):
         prs.part.drop_rel(sid.rId)
         prs.slides._sldIdLst.remove(sid)
+    style_master(prs, style)
     blank = prs.slide_layouts.get_by_name("Blank")
+    bullets = prs.slide_layouts.get_by_name("Title & Bullets")
+    # The template's layout also has a bold body placeholder above the one at idx 1. Keynote makes that placeholder
+    # the body of a slide added by hand, so the layout keeps only the placeholder that the master styles.
+    for ph in list(bullets.placeholders):
+        if ph.placeholder_format.type == PP_PLACEHOLDER.BODY and ph.placeholder_format.idx != 1:
+            ph._element.getparent().remove(ph._element)
     total = len(slides)
     for n, sl in enumerate(slides, 1):
-        s = prs.slides.add_slide(blank)
+        s = prs.slides.add_slide(blank if sl.cover else bullets)
         for ph in list(s.placeholders):
-            ph._element.getparent().remove(ph._element)
-        if sl.cover:
-            named(s, f"slide {n}", add_cover, sl)
-        else:
-            named(s, f"slide {n}", add_text, MARGIN_X, TITLE_Y, W - 2 * MARGIN_X, 100,
-                  [parse_inline(sl.title, "regular", INK)], TITLE_PT, TITLE_PT * 1.2, track=TITLE_TRACK)
-        if sl.body and not sl.cover:
-            named(s, "body", add_text, MARGIN_X, BODY_Y, W - 2 * MARGIN_X, len(sl.body) * TEXT_PITCH,
-                  [parse_inline(b, "regular", INK) for b in sl.body], TEXT_PT, TEXT_PITCH)
+            fmt = ph.placeholder_format
+            if not sl.cover and sl.body and fmt.type == PP_PLACEHOLDER.BODY and fmt.idx == 1:
+                set_body(ph, sl, style)
+                ph.name = "md-to-key body"
+            else:
+                ph._element.getparent().remove(ph._element)
+        named(s, f"slide {n}", add_cover if sl.cover else add_title, sl, style)
         for k, t in enumerate(sl.tables):
-            named(s, f"table {k}", add_table, t)
+            named(s, f"table {k}", add_table, t, style)
         for k, c in enumerate(sl.codes):
-            named(s, f"code {k}", add_code, c)
-        marks = [o for o in sl.objs.values() if o.kind == "mark"]
+            named(s, f"code {k}", add_code, c, style)
+        # Arrows sit below the objects. A connection line needs the ids of its objects' shapes, so it is added after
+        # them and moved down to its place.
+        tree = s.shapes._spTree
+        connectors = []
         for e in sl.edges:
-            if e.src in sl.objs and e.dst in sl.objs:
-                named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e)
-        for o in [o for o in sl.objs.values() if o.kind != "mark"] + marks:
-            named(s, f"object {o.id}", add_obj, o)
-        if sl.section:
-            named(s, "section", add_text, MARGIN_X, FOOTER_Y, 900, 60, [[Run(sl.section, "bold", GRAY)]], SECTION_PT, 50)
-        if not sl.cover:
-            named(s, "page", add_text, W - 30 - 400, FOOTER_Y + 4, 400, 50,
-                  [[Run(str(n), "bold", GRAY), Run(" / ", "bold", DIM), Run(str(total), "bold", GRAY)]], PAGE_PT, 44, "r")
+            if e.src not in sl.objs or e.dst not in sl.objs:
+                continue
+            plan = connector_plan(sl, e, style)
+            if plan is None:
+                named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e, style)
+            else:
+                connectors.append((e, plan, len(tree)))
+        ids = {}
+        marks = [o for o in sl.objs.values() if "on" in o.keys]
+        for o in [o for o in sl.objs.values() if "on" not in o.keys] + marks:
+            before = len(s.shapes)
+            named(s, f"object {o.id}", add_obj, o, style)
+            if len(s.shapes) == before + 1:
+                ids[o.id] = s.shapes[before].shape_id
+        for e, plan, place in reversed(connectors):
+            if e.src in ids and e.dst in ids:
+                element = add_connector(s, sl, e, plan, ids, style)._element
+                tree.remove(element)
+                tree.insert(place, element)
+            else:
+                named(s, f"arrow {e.src} {e.dst}", add_edge, sl, e, style)
+        add_footer(s, sl, n, total, style)
         paragraphs = re.split(r"\n\s*\n", "\n".join(sl.notes).strip())
         notes = "\n".join(" ".join(p.split()) for p in paragraphs if p.strip())
         if notes:
@@ -968,32 +1481,39 @@ def make_deck(slides: list[Slide]) -> Presentation:
 # ---------------------------------------------------------------- lint
 
 
-def lint(slides: list[Slide]) -> list[str]:
+def lint(slides: list[Slide], style: Style) -> list[str]:
     """House rules that keep slides readable from the back of a room."""
     out = []
+    width, margin, bottom = style.slide.width, style.slide.margin, style.slide.content_bottom
+    ink = style.colors["ink"]
     for n, sl in enumerate(slides, 1):
-        words = sum(len(re.sub(r"[*`]", "", b).split()) for b in sl.body)
-        if len(sl.body) > 3:
-            out.append(f"slide {n} ({sl.title[:30]}): {len(sl.body)} body lines; the limit is 3")
-        if words > 25:
-            out.append(f"slide {n}: {words} body words; the limit is 25")
-        title_runs = parse_inline(sl.title, "regular", INK)
-        title_w = runs_width(title_runs, TITLE_PT) + TITLE_TRACK * sum(len(r.text) for r in title_runs)
-        if title_w > W - 2 * MARGIN_X and not sl.cover:
-            out.append(f"slide {n}: title is {title_w:.0f} pt wide and wraps; the limit is {W - 2 * MARGIN_X}")
-        for b in sl.body:
-            bw = runs_width(parse_inline(b, "regular", INK), TEXT_PT)
-            if bw > W - 2 * MARGIN_X:
-                out.append(f"slide {n}: body line runs off the slide: {b[:40]}")
+        paragraphs = [] if sl.cover else parse_body(sl.body)
+        words = sum(len(re.sub(r"[*`]", "", line).split()) for para in paragraphs for line in para.lines)
+        rows = sum(wrapped_lines(runs, style.body.size, body_width(style) - paragraph_margin(para, style), style)
+                   for para in paragraphs for runs in body_runs(para, style))
+        if rows > style.lint.body_lines:
+            out.append(f"slide {n} ({sl.title[:30]}): {rows} body lines; the limit is {style.lint.body_lines}")
+        if words > style.lint.body_words:
+            out.append(f"slide {n}: {words} body words; the limit is {style.lint.body_words}")
+        title_runs = parse_inline(sl.title, "regular", ink, style)
+        title_w = (runs_width(title_runs, style.title.size, style)
+                   + title_tracking(style) * sum(len(r.text) for r in title_runs))
+        if title_w > width - 2 * margin and not sl.cover:
+            out.append(f"slide {n}: title is {title_w:.0f} pt wide and wraps; the limit is {width - 2 * margin}")
+        texts = slide_texts(sl, style)
+        for cls in sorted({c for t in texts for c in span_classes(t)} - set(style.colors) - set(style.kinds)):
+            out.append(f"slide {n}: [text]{{.{cls}}} names neither a color nor a kind of the stylesheet")
+        out += [f"slide {n}: {w}" for w in dict.fromkeys(math_problems(sl, style)[1])]
         for o in sl.objs.values():
-            label_w = runs_width([Run(o.keys["label"], "regular", GRAY)], CAPTION_PT) + GAP if "label" in o.keys else 0
-            if o.x is not None and (o.x < 0 or o.y < 0 or o.x + o.w + label_w > W or o.y + o.h > H - 90):
+            label_w = (runs_width([Run(o.keys["label"], "regular", ink)], style.objects.label_size, style)
+                       + style.objects.label_gap if "label" in o.keys else 0)
+            if o.x is not None and (o.x < 0 or o.y < 0 or o.x + o.w + label_w > width or o.y + o.h > bottom):
                 out.append(f"slide {n}: {o.id} leaves the content area ({o.x:.0f},{o.y:.0f} {o.w:.0f}x{o.h:.0f})")
         for c in sl.codes:
-            if c.x + c.w > W or c.y + c.h > H - 90:
+            if c.x + c.w > width or c.y + c.h > bottom:
                 out.append(f"slide {n}: code {c.id} leaves the content area")
         for t in sl.tables:
-            if t.x + t.w > W - MARGIN_X or t.y + t.h > H - 90:
+            if t.x + t.w > width - margin or t.y + t.h > bottom:
                 out.append(f"slide {n}: table '{t.header[0][:20]}' leaves the content area ({t.w:.0f}x{t.h:.0f})")
         if not "\n".join(sl.notes).strip():
             out.append(f"slide {n}: no script")
@@ -1037,6 +1557,23 @@ def digest(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+KEYNOTE_STALLED = ("Keynote did not answer within {seconds} seconds. Keynote stops rendering while the screen is "
+                   "locked or the display sleeps, so unlock the screen and run md-to-key again.")
+
+
+def run_keynote(args: list[str], seconds: int) -> subprocess.CompletedProcess:
+    """Run the AppleScript command ARGS, and exit with advice when Keynote does not answer within SECONDS."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        sys.exit(KEYNOTE_STALLED.format(seconds=seconds))
+
+
+def keynote_script(name: str, *args: str, seconds: int = 180) -> subprocess.CompletedProcess:
+    """Run the script NAME from the keynote folder with ARGS."""
+    return run_keynote(["osascript", str(HERE / "keynote" / name), *args], seconds)
+
+
 def keynote_documents() -> list[str]:
     """Names of the documents open in Keynote, without launching it."""
     script = ('if application id "com.apple.Keynote" is not running then return ""\n'
@@ -1044,8 +1581,7 @@ def keynote_documents() -> list[str]:
               "set AppleScript's text item delimiters to linefeed\n"
               "return (name of every document) as text\n"
               "end tell")
-    out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20).stdout
-    return [n for n in out.splitlines() if n]
+    return [n for n in run_keynote(["osascript", "-e", script], 30).stdout.splitlines() if n]
 
 
 def check_closed(key: pathlib.Path, command: str):
@@ -1069,26 +1605,47 @@ def check_overwrite(out: Outputs, *, force: bool):
                  "or pass --force to overwrite them.")
 
 
-def open_in_keynote(path: pathlib.Path, name: str):
-    """Open PATH in Keynote without bringing Keynote to the front, and wait until the document NAME is open."""
+def open_in_keynote(path: pathlib.Path) -> str:
+    """Open PATH in Keynote without bringing Keynote to the front, and return the name of the document it opens."""
+    # Keynote usually names the document after the file, but it adds a number such as "talk 2" when the name was in
+    # use recently, so the new document is the one whose name was not open before.
+    before = set(keynote_documents())
     subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(path)], check=True)
     for _ in range(60):
-        if name in keynote_documents():
-            return
+        new = [n for n in keynote_documents() if n not in before and n.startswith(path.stem)]
+        if new:
+            return new[0]
         time.sleep(1)
     sys.exit(f"Keynote did not open {path}. Check Keynote for an error message.")
 
 
-def save_with_keynote(out: Outputs, slides: list[Slide]):
-    """Import out.pptx into Keynote, set Magic Move, and save the deck, the PDF, the baseline export, and the PNG
-    previews."""
-    stem = out.pptx.stem
-    open_in_keynote(out.pptx, stem)
+def connector_gaps(slides: list[Slide], style: Style) -> dict[tuple[int, str], float]:
+    """The gap of each arrow that make_deck draws as a connection line, keyed by slide number and shape name."""
+    return {(n, f"md-to-key arrow {e.src} {e.dst}"): style.arrow(e.style.split()).gap
+            for n, sl in enumerate(slides, 1) for e in sl.edges
+            if e.src in sl.objs and e.dst in sl.objs and connector_plan(sl, e, style) is not None}
+
+
+def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
+    """Import out.pptx into Keynote, set Magic Move, save the deck, give its connection lines their gaps, and save the
+    PDF, the baseline export, and the PNG previews."""
+    document = open_in_keynote(out.pptx)
     magic = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
-    finish = subprocess.run(["osascript", str(HERE / "keynote" / "finish.applescript"), stem, str(out.key), str(out.pdf),
-                             magic, str(out.baseline)], timeout=180, capture_output=True, text=True)
+    finish = keynote_script("finish.applescript", document, str(out.key), magic)
     if finish.returncode != 0:
         sys.exit(f"Keynote could not save {out.key}: {finish.stderr.strip()}")
+    # Keynote's PowerPoint import joins a connection line to the edges of its objects, and only the saved document
+    # can hold the gap between them.
+    gaps = {key: gap for key, gap in connector_gaps(slides, style).items() if gap}
+    if gaps:
+        try:
+            keyfile.set_connection_outsets(out.key, gaps)
+        except (ValueError, IndexError, KeyError) as e:
+            print(f"warning: connection lines in {out.key.name} keep no gap, because the file was not as expected: {e}")
+    document = open_in_keynote(out.key)
+    publish = keynote_script("publish.applescript", document, str(out.pdf), str(out.baseline))
+    if publish.returncode != 0:
+        sys.exit(f"Keynote could not export {out.key}: {publish.stderr.strip()}")
     out.record.write_text(digest(out.key) + "\n")
     out.png.mkdir(exist_ok=True)
     for old in out.png.glob("*.png"):
@@ -1096,37 +1653,71 @@ def save_with_keynote(out: Outputs, slides: list[Slide]):
     subprocess.run(["pdftoppm", "-r", "36", "-png", str(out.pdf), str(out.png / "slide")], check=True)
 
 
-def load(text: str) -> tuple[list[Slide], list[str]]:
+@dataclasses.dataclass
+class Talk:
+    """A talk with its scenes applied and its objects placed."""
+
+    slides: list[Slide]
+    style: Style
+    errors: list[str]
+
+
+def load(text: str, folder: pathlib.Path) -> Talk:
+    """The talk in TEXT, which sits in FOLDER. A `style:` property names a stylesheet relative to FOLDER, which is
+    read on top of the house style. Raises StyleError when a stylesheet cannot be read."""
+    props, _ = parse_front_matter(text.splitlines())
+    style = load_style(folder / props["style"] if props.get("style") else None)
     slides = parse(text)
     errs: list[str] = []
     prev = None
     for s in slides:
-        apply_scene(s, prev, errs)
-        layout(s, errs)
+        apply_scene(s, prev, style, errs)
+        errs += [f"line {s.line}: {e}" for e in math_problems(s, style)[0]]
+        layout(s, style, errs)
         prev = s
-    return slides, errs
+    return Talk(slides, style, errs)
 
 
-def write_pptx(src: pathlib.Path, out: Outputs) -> list[Slide]:
-    slides, errors = load(src.read_text())
-    for e in errors:
+def slide_texts(sl: Slide, style: Style) -> list[str]:
+    """Every text of SL that inline markup applies to, with the LaTeX of a math object written as $$math$$."""
+    texts = [sl.title] + sl.body
+    texts += [f"$${o.text}$$" if o.look(style).math else o.text for o in sl.objs.values() if o.kind in style.kinds]
+    texts += [cell for t in sl.tables for row in [t.header] + t.rows for cell in row]
+    return texts
+
+
+def math_problems(sl: Slide, style: Style) -> tuple[list[str], list[str]]:
+    """The LaTeX errors and warnings of the math on SL."""
+    errors, warnings = [], []
+    for text in slide_texts(sl, style):
+        for src in math_spans(text):
+            try:
+                warnings += latex.parse(src, lambda name: style.colors.get(name))[1]
+            except latex.LatexError as e:
+                errors.append(str(e))
+    return errors, warnings
+
+
+def write_pptx(src: pathlib.Path, out: Outputs) -> Talk:
+    talk = load(src.read_text(), src.parent)
+    for e in talk.errors:
         print("error:", e, file=sys.stderr)
-    if errors:
+    if talk.errors:
         sys.exit(1)
-    for w in lint(slides):
+    for w in lint(talk.slides, talk.style):
         print("lint:", w)
     out.pptx.parent.mkdir(parents=True, exist_ok=True)
-    make_deck(slides).save(out.pptx)
+    make_deck(talk.slides, talk.style).save(out.pptx)
     print("wrote", out.pptx)
-    return slides
+    return talk
 
 
 def build(src: pathlib.Path, *, force: bool):
     out = outputs(src)
     check_overwrite(out, force=force)
     source = digest(src)
-    slides = write_pptx(src, out)
-    save_with_keynote(out, slides)
+    talk = write_pptx(src, out)
+    save_with_keynote(out, talk.slides, talk.style)
     out.source_record.write_text(source + "\n")
     print("wrote", out.key)
     print("wrote", out.pdf)
@@ -1146,423 +1737,20 @@ def timing(slides: list[Slide], wpm: float):
 
 
 def notes_export(doc: str):
-    out = subprocess.run(["osascript", str(HERE / "keynote" / "notes-export.applescript"), doc],
-                         capture_output=True, text=True, check=True, timeout=120).stdout
-    print(out.replace("\r", "\n").replace(" ", "\n").rstrip() + "\n")
+    result = keynote_script("notes-export.applescript", doc, seconds=120)
+    if result.returncode != 0:
+        sys.exit(f"Keynote could not read the notes of {doc}: {result.stderr.strip()}")
+    print(result.stdout.replace("\r", "\n").replace("\u2028", "\n").rstrip() + "\n")
 
 
 def notes_import(doc: str, path: pathlib.Path):
     """Write back the notes of every '## N. title' section in a file made by notes-export."""
     sections = re.split(r"^## (\d+)\. .*$", path.read_text(), flags=re.M)
     for n, body in zip(sections[1::2], sections[2::2]):
-        subprocess.run(["osascript", str(HERE / "keynote" / "notes-set.applescript"), doc, n, body.strip()],
-                       check=True, timeout=60)
+        result = keynote_script("notes-set.applescript", doc, n, body.strip(), seconds=60)
+        if result.returncode != 0:
+            sys.exit(f"Keynote could not set the notes of slide {n} of {doc}: {result.stderr.strip()}")
     print(f"updated notes of {len(sections) // 2} slides in {doc}")
-
-
-# ---------------------------------------------------------------- pull
-# pull compares two PowerPoint exports that Keynote writes: the baseline, which the last build saved, and an export
-# of the deck as the speaker left it. Both come from Keynote, so the changes Keynote makes on import cancel out.
-# make_deck names every shape, and a shape's name identifies its source in both exports.
-
-TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores positions with rounding noise.
-SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
-RESIZE_SETTINGS = {"xfrm", "spAutoFit", "noAutofit", "normAutofit"}  # Keynote rewrites these when it resizes a shape
-
-Box = tuple[float, float, float, float]  # x, y, width, height in points
-
-
-@dataclasses.dataclass
-class Pulled:
-    """The talk with the moves and resizes from Keynote written into it, and what pull reports."""
-
-    text: str
-    edits: list[str]  # one line per scene line pull changed or added
-    leftovers: list[str]  # one line per change pull cannot copy into the talk
-
-
-def shape_box(shape) -> Box:
-    return tuple((v or 0) / 12700 for v in (shape.left, shape.top, shape.width, shape.height))
-
-
-def shapes_by_name(slide) -> dict[tuple[str, int], object]:
-    """Shapes of SLIDE keyed by name and by their position among the shapes with that name."""
-    count: collections.Counter = collections.Counter()
-    shapes = {}
-    for shape in slide.shapes:
-        shapes[shape.name, count[shape.name]] = shape
-        count[shape.name] += 1
-    return shapes
-
-
-def without_geometry(element) -> str:
-    """The XML of ELEMENT without positions, sizes, and the text settings Keynote rewrites when it resizes a shape."""
-    el = etree.fromstring(etree.tostring(element))
-    for child in [c for c in el.iter() if isinstance(c.tag, str) and etree.QName(c).localname in RESIZE_SETTINGS]:
-        child.getparent().remove(child)
-    for child in el.iter():
-        name = etree.QName(child).localname if isinstance(child.tag, str) else ""
-        if name == "bodyPr":
-            child.attrib.pop("wrap", None)
-        elif name == "cNvPr":
-            child.attrib.pop("id", None)  # Keynote numbers shapes again on every export
-    return etree.tostring(el).decode()
-
-
-def slide_settings(slide) -> str:
-    """The XML of SLIDE without its shapes, which holds its background, transition, builds, and skipping."""
-    el = etree.fromstring(etree.tostring(slide._element))
-    for tree in list(el.iter(qn("p:spTree"))):
-        tree.getparent().remove(tree)
-    return etree.tostring(el).decode()
-
-
-def notes_text(slide) -> str:
-    frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
-    return frame.text if frame is not None else ""
-
-
-def match_slides(edited, count: int, leftovers: list[str]) -> dict[int, object]:
-    """Slides of EDITED by the index of the talk slide whose title they hold. Slides that match none, copies of a
-    slide, and slides missing from EDITED go to LEFTOVERS."""
-    matched = {}
-    for k, s in enumerate(edited.slides, 1):
-        n = next((int(m.group(1)) for shape in s.shapes if (m := SLIDE_NAME.match(shape.name))), 0)
-        if not 1 <= n <= count:
-            leftovers.append(f"Keynote slide {k}  added, which the talk does not have")
-        elif n - 1 in matched:
-            leftovers.append(f"Keynote slide {k}  copy of slide {n}, which the talk does not have")
-        else:
-            matched[n - 1] = s
-    leftovers += [f"slide {n + 1}  deleted" for n in range(count) if n not in matched]
-    if list(matched) != sorted(matched):
-        leftovers.append("slides  reordered")
-    return matched
-
-
-def placement_order(sl: Slide) -> list[Obj]:
-    """Objects of SL, each after the object it is placed relative to."""
-    order: dict[str, Obj] = {}
-
-    def visit(o: Obj):
-        if o.id in order:
-            return
-        ref = sl.objs.get(next((o.keys[k] for k in RELATIONS + ("on",) if k in o.keys), ""))
-        if ref is not None and ref is not o:
-            visit(ref)
-        order[o.id] = o
-
-    for o in sl.objs.values():
-        visit(o)
-    return list(order.values())
-
-
-fmt_pt = lambda v: str(round(v))
-
-
-def current_token(o: Obj, kind: str) -> str:
-    """The placement token of KIND that describes where layout put O."""
-    return {"@": f"@{fmt_pt(o.x)},{fmt_pt(o.y)}", "size": f"{fmt_pt(o.w)}x{fmt_pt(o.h)}",
-            "gap": f"gap={fmt_pt(float(o.keys.get('gap', 40)))}", "cx": f"cx={fmt_pt(o.cx)}",
-            "cy": f"cy={fmt_pt(o.cy)}"}[kind]
-
-
-def placement_tokens(o: Obj, ref: Obj | None, box: Box, *, size: bool) -> dict[str, str]:
-    """Scene tokens by kind that place O at BOX and keep its relation to REF. SIZE says whether to write the size."""
-    x, y, w, h = box
-    rel = next((k for k in RELATIONS if k in o.keys), None)
-    tokens = {}
-    if abs(x - o.x) > TOLERANCE:
-        if "cx" in o.keys or rel in ("below", "above", "in"):
-            tokens["cx"] = f"cx={fmt_pt(x + w / 2)}"
-        elif rel == "right-of":
-            tokens["gap"] = f"gap={fmt_pt(x - ref.x - ref.w)}"
-        elif rel == "left-of":
-            tokens["gap"] = f"gap={fmt_pt(ref.x - x - w)}"
-        else:
-            tokens["@"] = f"@{fmt_pt(x)},{fmt_pt(y)}"
-    if abs(y - o.y) > TOLERANCE:
-        if "cy" in o.keys or rel in ("right-of", "left-of", "in"):
-            tokens["cy"] = f"cy={fmt_pt(y + h / 2)}"
-        elif rel == "below":
-            tokens["gap"] = f"gap={fmt_pt(y - ref.y - ref.h)}"
-        elif rel == "above":
-            tokens["gap"] = f"gap={fmt_pt(ref.y - y - h)}"
-        else:
-            tokens["@"] = f"@{fmt_pt(x)},{fmt_pt(y)}"
-    if size:
-        tokens["size"] = f"{fmt_pt(w)}x{fmt_pt(h)}"
-    return tokens
-
-
-def set_tokens(line: str, tokens: dict[str, str], start: int = 0) -> str:
-    """LINE with its placement token of each kind in TOKENS replaced, or added at the end when LINE has none.
-    Tokens before the START-th are left alone."""
-    for kind, tok in tokens.items():
-        found = next((m for k, m in enumerate(TOK.finditer(line)) if k >= start and placement_kind(m.group()) == kind),
-                     None)
-        line = line[:found.start()] + tok + line[found.end():] if found else f"{line.rstrip()} {tok}"
-    return line
-
-
-def declares_only(line: str, oid: str) -> bool:
-    """Whether LINE is a scene line that creates or updates the object OID and no other object."""
-    toks = TOK.findall(line)
-    return bool(toks) and split_ids(toks[0]) == [oid] and not any(t in ("->", "--") for t in toks)
-
-
-def write_tokens(lines: list[str], sl: Slide, o: Obj, tokens: dict[str, str]) -> list[tuple[int, bool, list[str]]]:
-    """Write TOKENS for O into LINES, the lines of the talk, and return (talk line, whether it is new, token kinds)
-    for each line written.
-
-    A token goes into the line that last set its kind of token, or else into the line that placed O, when that line
-    is in the scene of SL and declares only O. Otherwise it goes into a later line of the scene of SL that declares
-    only O, or into a new line at the end of that scene. The change therefore starts on SL, and slides before SL keep
-    their layout."""
-    own = [no for no, _ in sl.scene if declares_only(lines[no - 1], o.id)]
-    placed = max(o.token_lines.get("@", 0), o.token_lines.get("rel", 0)) or o.token_lines["new"]
-    in_place: dict[int, dict[str, str]] = collections.defaultdict(dict)
-    added = {}
-    for kind, tok in tokens.items():
-        home = o.token_lines.get(kind, placed)
-        target = home if home in own else own[-1] if own and own[-1] > home else None
-        if target:
-            in_place[target][kind] = tok
-        else:
-            added[kind] = tok
-    written = []
-    for no, toks in in_place.items():
-        lines[no - 1] = set_tokens(lines[no - 1], toks, start=1)
-        written.append((no, False, list(toks)))
-    if added:
-        last = max(no for no, text in sl.scene if text.strip())
-        lines.insert(last, f"{o.id} {' '.join(added.values())}")
-        written.append((last + 1, True, list(added)))
-    return written
-
-
-def set_fence_position(line: str, x: float, y: float) -> str:
-    """The opening fence LINE of a code panel with the panel placed at X, Y."""
-    m = FENCE.match(line)
-    position = f"@{fmt_pt(x)},{fmt_pt(y)}"
-    if not m.group(2):
-        return f"{line.rstrip()} {{{position}}}"
-    start, end = m.span(2)
-    return line[:start] + "{" + set_tokens(m.group(2)[1:-1], {"@": position}).strip() + "}" + line[end:]
-
-
-def describe(key: tuple[str, int], sl: Slide) -> str:
-    """The shape named by KEY on SL, in the words pull reports."""
-    name = key[0]
-    if not name.startswith("md-to-key "):
-        return f"shape {name!r}"
-    role, _, arg = name.removeprefix("md-to-key ").partition(" ")
-    if role == "slide":
-        return "title"
-    if role == "arrow":
-        return "arrow " + " -> ".join(arg.split())
-    if role == "code":
-        return f"code panel {sl.codes[int(arg)].id or int(arg) + 1}"
-    if role == "table":
-        return f"table {int(arg) + 1}"
-    return {"object": arg, "body": "body text", "section": "section label", "page": "page number"}[role]
-
-
-def unmatched_reason(key: tuple[str, int], sl: Slide) -> str:
-    """Why a shape whose position or size differs from the build of the edited talk stays different."""
-    role, _, arg = key[0].removeprefix("md-to-key ").partition(" ")
-    if role == "arrow":
-        return "was edited. Arrows follow their boxes."
-    if role == "object" and "on" in sl.objs[arg].keys:
-        return "was edited. Marks follow the text they mark."
-    if role == "object" and sl.objs[arg].kind == "infer":
-        return "changed size. An inference rule takes its size from its text and its WxH."
-    if role == "code":
-        return "changed size. A code panel takes its size from its code."
-    if role == "object":
-        return "moved, and pull could not write the move into a scene line."
-    return "moved. The house style places it."
-
-
-def boxes(prs) -> list[dict[tuple[str, int], Box]]:
-    """The box of every shape of every slide of PRS, keyed as shapes_by_name keys them."""
-    return [{k: shape_box(v) for k, v in shapes_by_name(s).items()} for s in prs.slides]
-
-
-def moved(offset: Box, dims: int = 4) -> bool:
-    return any(abs(v) > TOLERANCE for v in offset[:dims])
-
-
-@dataclasses.dataclass
-class SlidePair:
-    """One talk slide in Keynote's export of the deck as the last build saved it and as the speaker left it."""
-
-    built: object
-    found: object
-    emitted0: dict  # box of each shape that make_deck gives the slide of the talk as the last build read it
-
-    def __post_init__(self):
-        self.built_shapes = shapes_by_name(self.built)
-        self.found_shapes = shapes_by_name(self.found)
-
-    def offset(self, key, emitted: dict) -> Box | None:
-        """How far the speaker's shape KEY is from where Keynote would show it after a build in which make_deck gives
-        the slide's shapes the boxes in EMITTED, or None when one of the decks lacks the shape."""
-        if not all(key in d for d in (self.built_shapes, self.found_shapes, emitted, self.emitted0)):
-            return None
-        built, found = shape_box(self.built_shapes[key]), shape_box(self.found_shapes[key])
-        return tuple(f - (b + e - e0) for f, b, e, e0 in zip(found, built, emitted[key], self.emitted0[key]))
-
-    def restyled(self, key) -> bool:
-        """Whether the speaker changed shape KEY beyond its position and size."""
-        return without_geometry(self.found_shapes[key]._element) != without_geometry(self.built_shapes[key]._element)
-
-
-def writable_dims(item: Code | Obj) -> int:
-    """How many of x, y, width, and height pull writes for ITEM. Code panels and inference rules take their size from
-    their text."""
-    return 2 if isinstance(item, Code) or item.kind == "infer" else 4
-
-
-def next_move(slides: list[Slide], pairs: dict[int, SlidePair], emitted: list[dict], attempts) -> tuple | None:
-    """The first code panel or scene object, in slide order and then placement order, whose Keynote box differs from
-    where a build of SLIDES would put it, with its slide index, shape name, and offset. The offset of a size that
-    pull does not write is zero. ATTEMPTS counts the earlier edits of each shape, and pull gives up on a shape after
-    three."""
-    for n, pair in sorted(pairs.items()):
-        sl = slides[n]
-        items = [(f"code {k}", c) for k, c in enumerate(sl.codes)]
-        items += [(f"object {o.id}", o) for o in placement_order(sl) if "on" not in o.keys]
-        for name, item in items:
-            key = (f"md-to-key {name}", 0)
-            d = pair.offset(key, emitted[n])
-            if d is None or attempts[n, name] >= 3:
-                continue
-            # Keynote resizes a text box to fit edited text, and the talk still has the old text.
-            dims = 2 if pair.restyled(key) else writable_dims(item)
-            d = d[:dims] + (0, 0)[:4 - dims]
-            if moved(d):
-                return n, name, item, d
-    return None
-
-
-def write_move(lines: list[str], sl: Slide, n: int, item: Code | Obj, offset: Box) -> list[str]:
-    """Write into LINES the scene tokens that move ITEM of SL, slide index N, by OFFSET, and return the report lines."""
-    dx, dy, dw, dh = offset
-    if isinstance(item, Code):
-        x, y = item.x + dx, item.y + dy
-        lines[item.line - 1] = set_fence_position(lines[item.line - 1], x, y)
-        label = item.id or f"code {sl.codes.index(item) + 1}"
-        return [f"slide {n + 1:<3} {label:<6} @{fmt_pt(item.x)},{fmt_pt(item.y)} -> @{fmt_pt(x)},{fmt_pt(y)}"
-                f"   line {item.line}"]
-    o = item
-    ref = sl.objs.get(next((o.keys[k] for k in RELATIONS if k in o.keys), ""))
-    resized = moved((0, 0, dw, dh))
-    tokens = placement_tokens(o, ref, (o.x + dx, o.y + dy, o.w + dw, o.h + dh), size=resized)
-    report = []
-    for no, new, kinds in write_tokens(lines, sl, o, tokens):
-        before = " ".join(current_token(o, k) for k in kinds)
-        after = " ".join(tokens[k] for k in kinds)
-        report.append(f"slide {n + 1:<3} {o.id:<6} {before} -> {after}   line {no}{' (new)' if new else ''}")
-    return report
-
-
-def follows_its_box(key: tuple[str, int], sl: Slide) -> bool:
-    """Whether the next build places shape KEY of SL from the boxes it connects or marks."""
-    role, _, arg = key[0].removeprefix("md-to-key ").partition(" ")
-    return role == "arrow" or (role == "object" and "on" in sl.objs[arg].keys)
-
-
-def slide_leftovers(n: int, sl: Slide, pair: SlidePair, emitted: dict) -> list[str]:
-    """Changes to slide index N in Keynote that a build of SL would not make, where make_deck gives the slide's shapes
-    the boxes in EMITTED."""
-    built, found = pair.built_shapes, pair.found_shapes
-    out = []
-    for key in list(built) + [k for k in found if k not in built]:
-        what = describe(key, sl)
-        if key not in found:
-            out.append(f"{what} deleted")
-        elif key not in built:
-            out.append(f"{what} added, which the talk does not have")
-        elif without_geometry(found[key]._element) != without_geometry(built[key]._element):
-            out.append(f"{what} changed beyond its position and size")
-        elif (d := pair.offset(key, emitted)) and moved(d):
-            untouched = not moved(tuple(f - b for f, b in zip(shape_box(found[key]), shape_box(built[key]))))
-            if not (untouched and follows_its_box(key, sl)):
-                out.append(f"{what} {unmatched_reason(key, sl)}")
-    if slide_settings(pair.found) != slide_settings(pair.built):
-        out.append("transition, builds, background, or skipping changed")
-    if notes_text(pair.found) != notes_text(pair.built):
-        out.append("presenter notes changed")
-    return [f"slide {n + 1}  {m}" for m in dict.fromkeys(out)]  # the pieces of one object report the same change
-
-
-def pull_edits(text: str, baseline, edited) -> Pulled:
-    """Write the moves and resizes that EDITED shows against BASELINE into TEXT, the talk that BASELINE was built
-    from. BASELINE and EDITED are Keynote's PowerPoint exports of the deck before and after the speaker's edits."""
-    slides, _ = load(text)
-    leftovers: list[str] = []
-    emitted0 = boxes(make_deck(slides))
-    pairs = {n: SlidePair(baseline.slides[n], s, emitted0[n])
-             for n, s in match_slides(edited, len(slides), leftovers).items()}
-    lines = text.split("\n")
-    edits = []
-    attempts: collections.Counter = collections.Counter()
-    while True:
-        emitted = boxes(make_deck(slides))
-        move = next_move(slides, pairs, emitted, attempts)
-        if move is None:
-            break
-        n, name, item, offset = move
-        attempts[n, name] += 1
-        edits += write_move(lines, slides[n], n, item, offset)
-        slides, errors = load("\n".join(lines))
-        if errors:
-            raise RuntimeError(f"pull wrote a talk that does not build: {errors[0]}")
-    for n, pair in sorted(pairs.items()):
-        leftovers += slide_leftovers(n, slides[n], pair, emitted[n])
-    return Pulled("\n".join(lines), edits, leftovers)
-
-
-def pull(src: pathlib.Path, *, dry_run: bool):
-    """Copy the moves and resizes made in the deck after the last build into the scene lines of the talk."""
-    out = outputs(src)
-    talk, deck = src.name, out.key.name
-    if not out.key.exists():
-        sys.exit(f"{out.key} does not exist. Build it with md-to-key build {talk}.")
-    if not (out.record.exists() and out.source_record.exists() and out.baseline.exists()):
-        sys.exit(f"The last build of {talk} kept no export of {deck}, so pull cannot tell what changed. "
-                 f"md-to-key build --force {talk} keeps one, but it discards the edits in {deck}.")
-    if out.source_record.read_text().strip() != digest(src):
-        sys.exit(f"{talk} changed after the last build. Undo those changes and pull again, because pull writes into "
-                 f"{talk} as that build read it.")
-    if out.record.read_text().strip() == digest(out.key):
-        print(f"{deck} has no edits after the last build.")
-        return
-    check_closed(out.key, "pull")
-    open_in_keynote(out.key, deck)
-    export = subprocess.run(["osascript", str(HERE / "keynote" / "export.applescript"), deck, str(out.edited)],
-                            timeout=180, capture_output=True, text=True)
-    if export.returncode != 0:
-        sys.exit(f"Keynote could not export {out.key}: {export.stderr.strip()}")
-    result = pull_edits(src.read_text(), Presentation(str(out.baseline)), Presentation(str(out.edited)))
-    for line in result.edits:
-        print(line)
-    if result.leftovers:
-        print("not carried over:")
-        for line in result.leftovers:
-            print("  " + line)
-    if dry_run:
-        print(f"dry run: {talk} unchanged")
-        return
-    if result.edits:
-        src.write_text(result.text)
-        print(f"updated {talk}")
-    if result.leftovers:
-        print(f"Copy the changes above into {talk} by hand, or build with --force to discard them.")
-    else:
-        out.record.write_text(digest(out.key) + "\n")  # lets the next build replace the deck without --force
-        print(f"Build the deck again with md-to-key build {talk}.")
 
 
 # ---------------------------------------------------------------- command line
@@ -1594,15 +1782,23 @@ def main(argv: list[str] | None = None):
         parser.error(f"{talk} is not a .md file. Pass the talk's Markdown source.")
     if talk is not None and not talk.is_file():
         parser.error(f"{talk} does not exist.")
+    try:
+        run(args, talk)
+    except StyleError as e:
+        sys.exit(f"error: {e}")
+
+
+def run(args, talk: pathlib.Path | None):
     if args.command == "build":
         build(talk, force=args.force)
     elif args.command == "pptx":
         write_pptx(talk, outputs(talk))
     elif args.command == "pull":
+        from .pull import pull  # pull builds on this module
         pull(talk, dry_run=args.dry_run)
     elif args.command == "lint":
-        slides, errors = load(talk.read_text())
-        for m in errors + lint(slides):
+        loaded = load(talk.read_text(), talk.parent)
+        for m in loaded.errors + lint(loaded.slides, loaded.style):
             print(m)
     elif args.command == "time":
         timing(parse(talk.read_text()), args.wpm)
