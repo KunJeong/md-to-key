@@ -230,6 +230,8 @@ if prev_bal * 3 >= total_bal * 2:
 
 The panel is highlighted with the colors of the stylesheet's `[code]` table. `numbers` puts line numbers in a gutter left of the code, with a thin line between the numbers and the code. A stylesheet with `numbers = true` in its `[code]` table gives every panel line numbers, and `!numbers` leaves them off one panel. A scene line `m mark on=pyspec match="total_bal * 2:"` draws the highlight box over that substring, and `m mark on=pyspec line=1` over the whole line.
 
+A kind named in the braces sets the size of the panel's code. With `[kinds.small-code]` and `size = 39` in a talk stylesheet, `{#pyspec small-code @93,414}` is a smaller panel. The caption, the padding, the line spacing, the corners, the gutter, and the marks scale with the code, so the panel keeps its proportions. A panel takes only the `size` of its kind, and a kind without a size leaves the panel at the size of `[code]`.
+
 ### Cover
 
 ```markdown

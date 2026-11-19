@@ -25,7 +25,7 @@ Source format, one file for the whole talk:
                                   cover and on a divider, lines below the title
     | A | B |                     table below the body text
     ```scene ... ```              shapes and arrows, see SCENE below
-    ```python {#id @x,y caption="PySpec" numbers}   code panel, highlighted
+    ```python {#id KIND @x,y caption="PySpec" numbers}   code panel, highlighted, at the size of KIND if given
     anything else                 presenter notes, i.e. the spoken script
 
 SCENE lines:
@@ -354,10 +354,25 @@ class Code:
     y: float = 400
     caption: str = ""
     numbers: bool | None = None  # line numbers in a gutter; None for the stylesheet's [code] numbers
+    kind: str | None = None  # the kind whose size the panel is drawn at
     w: float | None = None
     h: float | None = None
     line: int = 0  # talk line of the opening fence
     end: int = 0  # talk line of the closing fence
+
+    def look(self, style: Style) -> types.SimpleNamespace:
+        """The [code] settings that draw the panel. A kind with a size draws the whole panel at that size: each length
+        in CODE_LENGTHS is scaled by the kind's size over the size of [code]."""
+        size = style.kinds[self.kind].size if self.kind else 0
+        if not size:
+            return style.code
+        scale = size / style.code.size
+        return types.SimpleNamespace(**{**vars(style.code),
+                                        **{k: getattr(style.code, k) * scale for k in CODE_LENGTHS}})
+
+
+CODE_LENGTHS = ("size", "pitch", "radius", "pad", "caption_size", "caption_top", "caption_height", "mark_pad_x",
+                "mark_pad_y", "gutter_gap", "gutter_rule_width")
 
 
 @dataclasses.dataclass
@@ -600,6 +615,8 @@ def parse_code(lang: str, attrs: str, block: list[str], line: int) -> Code:
         elif "=" in tok:
             k, v = tok.split("=", 1)
             setattr(c, k, v.strip('"'))
+        else:
+            c.kind = tok
     return c
 
 
@@ -764,7 +781,7 @@ def code_geometry(c: Code, style: Style):
     """The layout of code panel C: the panel's padding and size, the top of the first line below the panel's top,
     the width of a character, the width of the line numbers, the width of the gutter, which holds the line numbers
     and the gap after them, and the rows of code."""
-    cs = style.code
+    cs = c.look(style)
     rows = c.source.split("\n")
     cw = font(style, "mono", cs.size).getlength("x")
     digits = len(str(len(rows))) * cw if c.numbers else 0
@@ -782,6 +799,10 @@ def layout(slide: Slide, style: Style, errors: list[str]):
     objects = style.objects
     codes = {c.id: c for c in slide.codes if c.id}
     for c in slide.codes:
+        if c.kind and c.kind not in style.kinds:
+            errors.append(f"line {c.line}: code {c.id or c.lang} names {c.kind!r}, which is neither a kind of the "
+                          "stylesheet nor numbers or !numbers")
+            c.kind = None
         if c.x is None:
             c.x = style.slide.margin
         if c.numbers is None:
@@ -972,8 +993,8 @@ def mark_on(o: Obj, target, style: Style, errors, slide):
     panel."""
     sub = o.keys.get("match", "")
     if isinstance(target, Code):
-        g = code_geometry(target, style)
-        rows, cw, pitch = g["rows"], g["cw"], style.code.pitch
+        g, cs = code_geometry(target, style), target.look(style)
+        rows, cw, pitch = g["rows"], g["cw"], cs.pitch
         span = marked_rows(o, rows, sub)
         if isinstance(span, str):
             errors.append(f"line {slide.line}: {o.id}: {span} in code {target.id}")
@@ -986,7 +1007,7 @@ def mark_on(o: Obj, target, style: Style, errors, slide):
             marked = [r.rstrip() for r in rows[first:last + 1]]
             col = min((len(r) - len(r.lstrip()) for r in marked if r), default=0)
             n = max(len(r) for r in marked) - col
-        px, py = style.code.mark_pad_x, style.code.mark_pad_y
+        px, py = cs.mark_pad_x, cs.mark_pad_y
         o.x = target.x + g["pad"] + g["gutter"] + col * cw - px
         o.y = target.y + g["top"] + first * pitch - py
         o.w, o.h = n * cw + 2 * px, (last - first + 1) * pitch + 2 * py
@@ -1466,7 +1487,7 @@ def add_cover(s, sl: Slide, style: Style):
 
 
 def add_code(s, c: Code, style: Style):
-    cs = style.code
+    cs = c.look(style)
     g = code_geometry(c, style)
     panel = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, P(c.x), P(c.y), P(c.w), P(c.h))
     panel.adjustments[0] = cs.radius / min(c.w, c.h)
@@ -1476,7 +1497,7 @@ def add_code(s, c: Code, style: Style):
     panel.line.fill.background()
     panel.shadow.inherit = False
     if c.caption:
-        add_text(s, c.x + g["pad"] + 5, c.y + cs.caption_top, c.w - 2 * g["pad"], 60,
+        add_text(s, c.x + g["pad"] + 5, c.y + cs.caption_top, c.w - 2 * g["pad"], cs.pitch,
                  [[Run(c.caption, "regular", cs.caption_color)]], cs.caption_size, cs.pitch, style)
     x, y, h = c.x + g["pad"], c.y + g["top"], len(g["rows"]) * cs.pitch
     if c.numbers:

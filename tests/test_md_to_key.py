@@ -137,6 +137,24 @@ class CodeTest(Build):
             talk.main(["pptx", str(path)])
         self.assertIn("line=4-5 names no lines between 1 and 4", err.getvalue())
 
+    def test_a_kind_draws_the_whole_panel_at_its_size(self):
+        files = {"talk.style.toml": '[kinds.small-code]\nextends = "text"\nmono = true\nsize = 36\n'}
+        source = "---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(
+            CODE.format(attrs=" small-code", scene="m mark on=r line=3-4"))
+        prs = self.pptx(source, files=files)
+        panel, code = self.shapes(prs, "code 0")
+        self.assertEqual(code.text_frame.paragraphs[0].runs[0].font.size.pt, 36)
+        cs = talk.load_style(None).code
+        scale = 36 / cs.size
+        self.assertAlmostEqual(box(panel)[3], (2 * cs.pad + 4 * cs.pitch) * scale, delta=0.1)
+        self.assertAlmostEqual(box(shape(prs, 0, "object m"))[3], 2 * (cs.pitch + cs.mark_pad_y) * scale, delta=0.1)
+
+    def test_a_panel_names_a_kind_of_the_stylesheet(self):
+        path = self.write("talk.md", CODE.format(attrs=" smal-code", scene="m mark on=r"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            talk.main(["pptx", str(path)])
+        self.assertIn("names 'smal-code', which is neither a kind", err.getvalue())
+
 
 class StylesheetTest(Build):
     def test_a_talk_stylesheet_adds_colors_kinds_and_arrow_styles(self):
