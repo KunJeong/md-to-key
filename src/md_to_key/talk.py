@@ -886,6 +886,18 @@ def body_runs(para: Paragraph, style: Style) -> list[list[Run]]:
     return [parse_inline(line, "regular", style.body.color, style) for line in para.lines]
 
 
+def body_text_width(paragraphs: list[Paragraph], style: Style) -> float:
+    """Width of the widest line of the body text, from the left side of the body."""
+    body = style.body
+    widest = 0.0
+    for para in paragraphs:
+        margin = paragraph_margin(para, style)
+        for runs in body_runs(para, style):
+            for line in wrapped_lines(runs, body.size, body_width(style) - margin, style):
+                widest = max(widest, margin + runs_width(line, body.size, style))
+    return widest
+
+
 def body_height(paragraphs: list[Paragraph], style: Style) -> float:
     """Height of the body text, down to the lowest glyph of its last line."""
     body = style.body
@@ -1786,6 +1798,13 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
         title_rows = len(title_lines(sl, style))
         if title_rows > style.lint.title_lines and not sl.centered:
             out.append(f"slide {n}: {title_rows} title lines; the limit is {style.lint.title_lines}")
+        if paragraphs:
+            top, text_w, text_h = body_top(sl, style), body_text_width(paragraphs, style), body_height(paragraphs, style)
+            shapes = ([(o.id, o) for o in sl.objs.values() if "on" not in o.keys and o.x is not None]
+                      + [(f"code {c.id or k + 1}", c) for k, c in enumerate(sl.codes)])
+            for name, item in shapes:
+                if overlap(margin, text_w, item.x, item.w) and overlap(top, text_h, item.y, item.h):
+                    out.append(f"slide {n}: {name} overlaps the body text")
         texts = slide_texts(sl, style)
         for cls in sorted({c for t in texts for c in span_classes(t)} - set(style.colors) - set(style.kinds)):
             out.append(f"slide {n}: [text]{{.{cls}}} names neither a color nor a kind of the stylesheet")
