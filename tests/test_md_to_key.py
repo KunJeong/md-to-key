@@ -275,6 +275,48 @@ class BodyTest(Build):
         self.assertGreater(subscript_last, plain)
 
 
+class TitleTest(Build):
+    def test_a_title_that_wraps_moves_the_body_and_the_table_down_by_one_title_line(self):
+        prs = self.pptx("""
+            ## S
+
+            ### A static check must follow calls and know which premises choose a rule
+
+            > Body
+
+            | A |
+            | --- |
+            | 1 |
+
+            Script.
+
+            ### Short
+
+            > Body
+
+            | A |
+            | --- |
+            | 1 |
+
+            Script.
+            """)
+        pitch = 78 * 1.2
+        wrapped = shape(prs, 0, "slide 1")
+        self.assertTrue(wrapped.text_frame.word_wrap)
+        self.assertAlmostEqual(box(wrapped)[3], 2 * pitch, places=1)
+        for name in ("body", "table 0"):
+            self.assertAlmostEqual(box(shape(prs, 0, name))[1] - box(shape(prs, 1, name))[1], pitch, places=1)
+
+    def test_lint_reports_a_title_longer_than_two_lines(self):
+        three = ("A title long enough to need three lines on the slide, because it keeps going well past the end of "
+                 "the second line of the title")
+        path = self.write("talk.md", f"## S\n\n### {three}\n\nScript.\n\n"
+                                     "### A static check must follow calls and know which premises choose a rule\n\n"
+                                     "Script.\n")
+        titles = [m for m in self.run_command("lint", str(path)).splitlines() if "title lines" in m]
+        self.assertEqual(titles, ["slide 1: 3 title lines; the limit is 2"])
+
+
 class MathTest(Build):
     def test_inline_math_becomes_office_math_and_table_math_becomes_text(self):
         prs = self.pptx("""
