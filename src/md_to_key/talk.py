@@ -1984,11 +1984,15 @@ def prepare_overwrite(out: Outputs, *, force: bool):
 
 
 def open_in_keynote(path: pathlib.Path) -> str:
-    """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens."""
-    result = keynote_script("open.applescript", str(path))
+    """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens once
+    Keynote lists that document."""
+    result = keynote_script("open.applescript", KEYNOTE_APP, str(path), path.stem)
     if result.returncode != 0:
         sys.exit(f"Keynote could not open {path}: {result.stderr.strip()}")
-    return result.stdout.strip()
+    document = result.stdout.strip()
+    if not document:
+        sys.exit(f"Keynote did not open {path}. Check Keynote for an error message.")
+    return document
 
 
 def connector_gaps(slides: list[Slide], style: Style) -> dict[tuple[int, str], float]:
