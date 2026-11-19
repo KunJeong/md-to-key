@@ -274,6 +274,24 @@ class BodyTest(Build):
         self.assertGreater(code_last, plain)
         self.assertGreater(subscript_last, plain)
 
+    def test_lint_reports_an_object_that_the_body_text_overlaps(self):
+        path = self.write("talk.md", """
+            ## S
+
+            ### A static check must follow calls and know which premises choose a rule
+
+            > Short body
+
+            ```scene
+            under box "Under" @99,300
+            beside box "Beside" @1200,340
+            ```
+
+            Script.
+            """)
+        overlaps = [m for m in self.run_command("lint", str(path)).splitlines() if "overlaps" in m]
+        self.assertEqual(overlaps, ["slide 1: under overlaps the body text"])
+
 
 class TitleTest(Build):
     def test_a_title_that_wraps_moves_the_body_and_the_table_down_by_one_title_line(self):
