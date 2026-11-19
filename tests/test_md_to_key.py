@@ -212,6 +212,24 @@ class BodyTest(Build):
         gaps = [p.find(qn("a:pPr")).find(qn("a:spcBef")).find(qn("a:spcPts")).get("val") for p in paragraphs]
         self.assertEqual(gaps, ["0", "1200", "2400"])
 
+    def test_a_line_that_holds_only_br_is_one_empty_line(self):
+        source = """
+            ## S
+
+            ### A **slide**
+
+            > - One
+            > <br>
+            > - Two
+            > <br>
+            > - Three
+
+            Script.
+            """
+        paragraphs = shape(self.pptx(source), 0, "body")._element.findall(".//" + qn("a:p"))
+        self.assertEqual([len(p.findall(qn("a:br"))) for p in paragraphs], [1, 1, 0])
+        self.assertNotIn("body lines", self.run_command("lint", str(self.folder / "talk.md")))
+
     def test_a_slide_added_in_keynote_gets_only_the_styled_body_placeholder(self):
         prs = self.pptx(SCENE.format(scene='d box "Document" @200,300'))
         layout = prs.slide_layouts.get_by_name("Title & Bullets")

@@ -19,6 +19,7 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 - Put backup slides after the last slide of the talk, in one section per question they answer. Name each such section for its question, and end its heading with `{.unnumbered}`. A divider that introduces the backup slides ends with `{.divider .unnumbered}`.
 - One idea per slide, stated as a sentence in the title, with the key phrase in `**bold**`.
 - At most 3 body lines and 25 body words. The script carries the detail.
+- To add space under a body line, write a `>` line that holds only `<br>` below it. It adds one empty line, which the limit does not count.
 - Prefer one diagram over several text boxes. Place shapes freely on the canvas where the explanation needs them, not on a grid or in a vertical stack.
 - To present a diagram in stages, write the next slide with `...` as the first scene line and change only what the speaker talks about next. Mark the current part with `hi` and return earlier parts to `box`.
 - Highlight code with `mark on=ID match="..."`, or whole lines with `mark on=ID line=N-M`, never with a hand-placed rectangle.

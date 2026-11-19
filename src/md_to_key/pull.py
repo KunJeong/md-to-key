@@ -865,7 +865,7 @@ def body_markdown(paras: list[TextPara], style: Style, sources, names) -> list[s
     previous: TextPara | None = None
     for para in paras:
         texts = [markup([line], base_face="regular", base_color=style.body.color, mono=False, style=style,
-                        sources=sources, names=names) for line in para.lines]
+                        sources=sources, names=names) or "<br>" for line in para.lines]
         indent = sum(widths.get(k, 2) for k in range(para.level))
         if para.marker:
             if para.marker == "number":

@@ -126,6 +126,7 @@ The `>` lines of a slide are its body, which goes into the body placeholder of K
 | Markdown | Keynote |
 | --- | --- |
 | a line break inside a paragraph | a line break, Shift-Return |
+| a line that holds only `<br>` | one empty line, which lint leaves out of its count of body lines |
 | a blank `>` line | a new paragraph, Return |
 | a blank `>` line before a list item | the paragraph gap above the item, in place of the smaller gap between items |
 | `-`, `*`, or `+` and a space | a bullet |

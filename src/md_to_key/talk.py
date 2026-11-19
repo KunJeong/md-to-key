@@ -591,7 +591,7 @@ def parse_body(lines: list[str]) -> list[Paragraph]:
     """The paragraphs of the body written as LINES, the `>` lines of a slide. A blank line ends a paragraph, and
     each other line break stays a line break. `-`, `*`, `+`, `1.`, and `1)` start list items, which nest by
     indentation. An indented paragraph after a blank line belongs to the list item above it. A list item after a
-    blank line takes the paragraph gap in place of the item gap."""
+    blank line takes the paragraph gap in place of the item gap. A line that holds only `<br>` is one empty line."""
     paragraphs: list[Paragraph] = []
     open_items: list[int] = []  # indentation of the list item open at each level
     current: Paragraph | None = None
@@ -604,7 +604,8 @@ def parse_body(lines: list[str]) -> list[Paragraph]:
             blank = bool(paragraphs)
             continue
         after_blank, blank = blank, False
-        parts = [re.sub(r"(\\| {2,})$", "", part.strip()) for part in re.split(r"<br\s*/?>", text)]
+        parts = [""] if re.fullmatch(r"<br\s*/?>", text) else \
+            [re.sub(r"(\\| {2,})$", "", part.strip()) for part in re.split(r"<br\s*/?>", text)]
         indent = columns(re.match(r"[ \t]*", raw).group())
         m = LIST_ITEM.match(raw)
         if m and current is not None and current.marker is None and not current.in_item and (
@@ -1726,7 +1727,7 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
         paragraphs = [] if sl.centered else parse_body(sl.body)
         words = sum(len(re.sub(r"[*`]", "", line).split()) for para in paragraphs for line in para.lines)
         rows = sum(wrapped_lines(runs, style.body.size, body_width(style) - paragraph_margin(para, style), style)
-                   for para in paragraphs for runs in body_runs(para, style))
+                   for para in paragraphs for line, runs in zip(para.lines, body_runs(para, style)) if line)
         if rows > style.lint.body_lines:
             out.append(f"slide {n} ({sl.title[:30]}): {rows} body lines; the limit is {style.lint.body_lines}")
         if words > style.lint.body_words:
