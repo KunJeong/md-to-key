@@ -400,6 +400,22 @@ class MathTest(Build):
         self.assertIn("needs an argument", err.getvalue())
 
 
+class LinkTest(Build):
+    def test_each_run_of_a_link_opens_its_address(self):
+        prs = self.pptx(SCENE.format(scene='fn text "¹ [Kowalski, **Logic**](https://example.org/k)" @200,300'))
+        texts: dict[str | None, str] = {}
+        for p in shape(prs, 0, "object fn").text_frame.paragraphs:
+            for run in p.runs:
+                texts[run.hyperlink.address] = texts.get(run.hyperlink.address, "") + run.text
+        self.assertEqual(texts, {None: "¹ ", "https://example.org/k": "Kowalski, Logic"})
+
+    def test_a_link_may_hold_a_colored_span(self):
+        prs = self.pptx(SCENE.format(scene='fn text "[[Wasm]{.red} 3.0](https://example.org/w)" @200,300'))
+        runs = [r for p in shape(prs, 0, "object fn").text_frame.paragraphs for r in p.runs]
+        self.assertEqual("".join(r.text for r in runs), "Wasm 3.0")
+        self.assertEqual({r.hyperlink.address for r in runs}, {"https://example.org/w"})
+
+
 class ArrowTest(Build):
     def test_arrows_that_keynote_routes_alike_become_connection_lines(self):
         prs = self.pptx(SCENE.format(scene='a box "A" @200,300 300x100\n    b box "B" @1000,300 300x100\n'
@@ -669,6 +685,17 @@ class PullEditsTest(unittest.TestCase):
         original = SCENE.format(scene='a text "$$\\sum_i x_i$$\\nThe `if x` rule" @200,500')
         result = self.pull(original, original.replace("rule", "rules"))
         self.assertIn('a text "$$\\sum_i x_i$$\\nThe `if x` rules"', result.text)
+
+    def test_edited_text_keeps_its_links(self):
+        original = SCENE.format(scene='a text "¹ [Kowalski, **Logic**](https://example.org/k)" @200,500')
+        self.assertEqual(self.pull(original, original).edits, [])
+        result = self.pull(original, original.replace("Kowalski", "R. Kowalski"))
+        self.assertIn('a text "¹ [R. Kowalski, **Logic**](https://example.org/k)"', result.text)
+
+    def test_a_changed_address_is_an_edit(self):
+        original = SCENE.format(scene='a text "[Kowalski](https://example.org/k)" @200,500')
+        result = self.pull(original, original.replace("/k)", "/j)"))
+        self.assertIn('a text "[Kowalski](https://example.org/j)"', result.text)
 
     def test_bolding_or_unbolding_a_whole_text_sets_the_bold_flag(self):
         plain = SCENE.format(scene='a box "Alpha" @200,300')

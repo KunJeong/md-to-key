@@ -43,7 +43,7 @@ KINDS and arrow STYLES come from the stylesheet, style.toml beside this file.
 FLAGS: mono square top left bold
 KEYS:  right-of= left-of= below= above= gap=  in=FRAME  cx= cy=  on=ID match="substring" line=N[-M]
        label="NAME" (infer)  out=SIDE[:pos] in=SIDE[:pos] bend=N  (arrows)
-TEXT:  **bold** *italic* `code` _{sub} $math$ $$display math$$ [text]{.color-or-kind} \\n
+TEXT:  **bold** *italic* `code` _{sub} $math$ $$display math$$ [text]{.color-or-kind} [text](url) \\n
 
 Box sizes default to the text they hold, so text never shrinks to fit.
 """
@@ -105,6 +105,7 @@ class Run:
     sub: bool = False
     math: str | None = None  # "inline" for $...$, "display" for $$...$$
     sup: bool = False
+    link: str | None = None  # the web address that a click on the text opens
 
 
 SUB_SHIFT = 0.25  # how far a subscript sits below the baseline, as a fraction of the text size
@@ -151,6 +152,7 @@ INLINE = re.compile(
     r"|\*\*(?P<b>.+?)\*\*"                                     # **bold**
     r"|`(?P<m>[^`]+)`"                                         # `code`
     r"|_\{(?P<s>[^}]+)\}"                                      # _{subscript}
+    r"|\[(?P<label>(?:[^\[\]]|\[[^\]]*\])+)\]\((?P<url>[^)\s]+)\)"  # [text](url), whose text may hold [text]{.name}
     r"|\[(?P<span>[^\]]+)\]\{\.(?P<cls>[\w-]+)\}"              # [text]{.name}, in a color or a kind's text color
     r"|(?<![\w*\\])\*(?=[^\s*])(?P<i>.+?)(?<=[^\s*])\*(?!\*)"     # *italic*, which may end inside a word
     r"|(?<![\w\\])_(?=[^\s_{])(?P<u>[^_]+?)(?<=\S)_(?!\w)")       # _italic_
@@ -170,9 +172,10 @@ def emphasized(face: str, bold: bool, italic: bool) -> str:
 
 
 def parse_inline(text: str, face: str, color: str, style: Style, mono: bool = False) -> list[Run]:
-    """**bold**, *italic* or _italic_, ***both***, `code`, _{subscript}, $math$, and [text]{.name} in a color of the
-    stylesheet or in the text color of a kind. A whole text written as $$math$$ is a display equation. Plain spans in
-    a mono object are highlighted, and `*` in a mono object is not italic."""
+    """**bold**, *italic* or _italic_, ***both***, `code`, _{subscript}, $math$, [text]{.name} in a color of the
+    stylesheet or in the text color of a kind, and [text](url), a link to a web address. A whole text written as
+    $$math$$ is a display equation. Plain spans in a mono object are highlighted, and `*` in a mono object is not
+    italic."""
     if m := DISPLAY_MATH.fullmatch(text.strip()):
         return [Run(m.group(1).strip(), face, color, math="display")]
     runs: list[Run] = []
@@ -200,6 +203,9 @@ def parse_inline(text: str, face: str, color: str, style: Style, mono: bool = Fa
             runs.extend(highlight(m.group("m"), style, "mono", color))
         elif m.group("s") is not None:
             runs.append(Run(m.group("s"), face, color, sub=True))
+        elif m.group("url") is not None:
+            runs.extend(dataclasses.replace(r, link=m.group("url"))
+                        for r in parse_inline(m.group("label"), face, color, style, mono))
         elif m.group("span") is not None:
             cls = m.group("cls")
             span_color = style.colors.get(cls) or (style.kinds[cls].color if cls in style.kinds else None)
@@ -256,7 +262,7 @@ def without_math(runs: list[Run]) -> list[Run]:
             continue
         for text, script, italic in latex.plain(r.text):
             face = emphasized(r.face, False, True) if italic else r.face
-            out.append(Run(text, face, r.color, sub=script == "sub", sup=script == "sup"))
+            out.append(Run(text, face, r.color, sub=script == "sub", sup=script == "sup", link=r.link))
     return out
 
 
@@ -1129,6 +1135,8 @@ def add_runs(p, runs: list[Run], pt: float, style: Style, track: float = 0):
             run._r.get_or_add_rPr().set("baseline", str(round(shift * 100000)))
         if track:
             run._r.get_or_add_rPr().set("spc", str(int(track * 100)))
+        if r.link:
+            run.hyperlink.address = r.link
 
 
 def write_runs(tf, lines: list[list[Run]], pt: float, pitch: float, align: str, style: Style, track: float = 0):

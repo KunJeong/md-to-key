@@ -148,6 +148,7 @@ Titles, body text, scene text, and table cells take this markup:
 | `` `code` `` | the code font with highlighting |
 | `_{sub}` | subscript |
 | `[text]{.coral}` | text in a color of the stylesheet, or in the text color of a kind, such as `{.red}` |
+| `[text](https://example.org)` | text that opens the web address when clicked. The text may hold any other markup except an equation. |
 | `$\frac{a}{b}$` | an equation inside the line |
 | `$$\sum_i x_i$$` | a display equation, when it is the whole line |
 | `\n` | a line break in scene text |

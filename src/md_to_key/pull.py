@@ -20,6 +20,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import difflib
+import itertools
 import pathlib
 import re
 import subprocess
@@ -41,6 +42,7 @@ TOLERANCE = 1  # points. Scene tokens are whole numbers, and Keynote stores posi
 SLIDE_NAME = re.compile(r"md-to-key slide (\d+)$")
 RESIZE_SETTINGS = {"xfrm", "spAutoFit", "noAutofit", "normAutofit"}  # Keynote rewrites these when it resizes a shape
 A14_M = f"{{{latex.A14}}}m"
+LINK_ADDRESS = "md-to-key-address"  # attribute of a:hlinkClick where pull writes the link's web address
 
 Box = tuple[float, float, float, float]  # x, y, width, height in points
 Ask = typing.Callable[[str], str]  # shows a question to the speaker and returns the answer
@@ -179,8 +181,8 @@ def is_text_box(sp) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class TextRun:
-    """A run of text with the properties pull reads: the typeface Keynote names, weight, slant, script, color, and
-    size. An equation has its Office Math in `math`, without the character properties that Keynote rewrites."""
+    """A run of text with the properties pull reads: the typeface Keynote names, weight, slant, script, color, size,
+    and link. An equation has its Office Math in `math`, without the character properties that Keynote rewrites."""
 
     text: str
     face: str | None = None
@@ -189,6 +191,7 @@ class TextRun:
     script: str | None = None  # "sub" or "sup"
     color: str | None = None
     size: float | None = None
+    link: str | None = None  # the web address that a click on the text opens
     math: str | None = None
     element: object = dataclasses.field(default=None, compare=False)  # the m:oMath or m:oMathPara element
 
@@ -237,6 +240,18 @@ def canonical_math(el) -> str:
     return etree.tostring(copy_).decode()
 
 
+def write_link_addresses(prs) -> None:
+    """Write the web address of each text link in PRS onto its a:hlinkClick element, where text_paras reads it. The
+    element names its address only by the ID of a relationship of its slide, and text_paras reads a text body without
+    its slide."""
+    for slide in prs.slides:
+        rels = slide.part.rels
+        for link in slide._element.iter(qn("a:hlinkClick")):
+            rel = rels.get(link.get(qn("r:id")))
+            if rel is not None and rel.is_external:
+                link.set(LINK_ADDRESS, rel.target_ref)
+
+
 def text_paras(tx_body) -> list[TextPara]:
     """The paragraphs of the txBody element TX_BODY, with the run properties each paragraph and the body's list
     style give its runs."""
@@ -272,12 +287,15 @@ def text_paras(tx_body) -> list[TextPara]:
             if name == "br":
                 para.lines.append([])
             elif name == "r":
-                props = dict(inherited, **rpr_values(child.find(qn("a:rPr"))))
+                rpr = child.find(qn("a:rPr"))
+                props = dict(inherited, **rpr_values(rpr))
                 text = child.findtext(qn("a:t")) or ""
                 baseline = int(props.get("baseline", "0"))
+                link = rpr.find(qn("a:hlinkClick")) if rpr is not None else None
                 run = TextRun(text, props.get("face"), props.get("b") == "1", props.get("i") == "1",
                               "sub" if baseline < 0 else "sup" if baseline > 0 else None, props.get("color"),
-                              int(props["sz"]) / 100 if "sz" in props else None)
+                              int(props["sz"]) / 100 if "sz" in props else None,
+                              link.get(LINK_ADDRESS) if link is not None else None)
                 para.lines[-1].append(run)
             elif child.tag == A14_M:
                 math = child[0] if len(child) else child
@@ -392,12 +410,28 @@ def markup(lines: list[list[TextRun]], *, base_face: str, base_color: str | None
 
 def line_markup(line: list[TextRun], *, base_face: str, base_color: str | None, mono: bool, style: Style,
                 sources: dict[str, list[str]]) -> str:
-    """Inline markup for one line of runs. Neighboring runs with the same weight, slant, and color share one pair of
-    markers, inline code is one span however md-to-key colored it, and an equation that is the whole line is a display
-    equation."""
-    base = style.fonts[base_face]
+    """Inline markup for one line of runs. Neighboring runs with the same link share one link, and an equation that is
+    the whole line is a display equation."""
     if len(line) == 1 and line[0].math and localname(line[0].element) == "oMathPara":
         return f"$${math_source(line[0], sources)}$$"
+    out: list[str] = []
+    for link, runs in itertools.groupby(line, key=lambda r: r.link):
+        inner = styled_markup(list(runs), base_face=base_face, base_color=base_color, mono=mono, style=style,
+                              sources=sources)
+        core = inner.strip()
+        if link and core:
+            lead, trail = inner[:len(inner) - len(inner.lstrip())], inner[len(inner.rstrip()):]
+            out.append(f"{lead}[{core}]({link}){trail}")
+        else:
+            out.append(inner)
+    return "".join(out)
+
+
+def styled_markup(line: list[TextRun], *, base_face: str, base_color: str | None, mono: bool, style: Style,
+                  sources: dict[str, list[str]]) -> str:
+    """Inline markup for neighboring runs of one line. Runs with the same weight, slant, and color share one pair of
+    markers, and inline code is one span however md-to-key colored it."""
+    base = style.fonts[base_face]
     out: list[str] = []
     k = 0
     while k < len(line):
@@ -1423,6 +1457,8 @@ def pull_edits(text: str, folder: pathlib.Path, baseline, edited, *, ask: Ask | 
     a question to the speaker when an edit needs a new kind or arrow style, which pull adds to STYLESHEET."""
     talk0 = load(text, folder)
     style = talk0.style
+    for deck in (baseline, edited):
+        write_link_addresses(deck)
     leftovers: list[str] = []
     names = face_names(style)
     emitted0 = boxes(make_deck(talk0.slides, style))
