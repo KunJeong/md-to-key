@@ -829,16 +829,20 @@ def body_width(style: Style) -> float:
     return style.slide.width - 2 * style.slide.margin
 
 
-def wrapped_lines(runs: list[Run], pt: float, width: float, style: Style) -> int:
-    """How many lines RUNS take in a text box WIDTH wide that breaks lines between words. An equation is one word."""
+def wrapped_lines(runs: list[Run], pt: float, width: float, style: Style) -> list[list[Run]]:
+    """The words of each line that RUNS take in a text box WIDTH wide that breaks lines between words. An equation is
+    one word."""
     words = [w for r in runs
              for w in ([r] if r.math else [dataclasses.replace(r, text=t) for t in re.findall(r"\S+\s*|\s+", r.text)])]
-    lines, used = 1, 0.0
+    lines: list[list[Run]] = [[]]
+    used = 0.0
     for word in words:
         w = run_width(word, pt, style)
         trimmed = w if word.math else run_width(dataclasses.replace(word, text=word.text.rstrip()), pt, style)
         if used and used + trimmed > width:
-            lines, used = lines + 1, 0.0
+            lines.append([])
+            used = 0.0
+        lines[-1].append(word)
         used += w
     return lines
 
@@ -866,7 +870,7 @@ def body_height(paragraphs: list[Paragraph], style: Style) -> float:
     for k, para in enumerate(paragraphs):
         width = body_width(style) - paragraph_margin(para, style)
         for runs in body_runs(para, style):
-            height += wrapped_lines(runs, body.size, width, style) * line_height(runs, body.size, body.pitch)
+            height += len(wrapped_lines(runs, body.size, width, style)) * line_height(runs, body.size, body.pitch)
         height += paragraph_gap(para, paragraphs[k - 1] if k else None, style)
     return height
 
@@ -1726,7 +1730,7 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
     for n, sl in enumerate(slides, 1):
         paragraphs = [] if sl.centered else parse_body(sl.body)
         words = sum(len(re.sub(r"[*`]", "", line).split()) for para in paragraphs for line in para.lines)
-        rows = sum(wrapped_lines(runs, style.body.size, body_width(style) - paragraph_margin(para, style), style)
+        rows = sum(len(wrapped_lines(runs, style.body.size, body_width(style) - paragraph_margin(para, style), style))
                    for para in paragraphs for line, runs in zip(para.lines, body_runs(para, style)) if line)
         if rows > style.lint.body_lines:
             out.append(f"slide {n} ({sl.title[:30]}): {rows} body lines; the limit is {style.lint.body_lines}")
