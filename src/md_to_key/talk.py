@@ -53,6 +53,7 @@ import argparse
 import copy
 import dataclasses
 import hashlib
+import os
 import pathlib
 import re
 import subprocess
@@ -1983,6 +1984,26 @@ def connector_gaps(slides: list[Slide], style: Style) -> dict[tuple[int, str], f
             if e.src in sl.objs and e.dst in sl.objs and connector_plan(sl, e, style) is not None}
 
 
+def write_previews(pdf: pathlib.Path, folder: pathlib.Path):
+    """Replace the PNG files in FOLDER with one preview per page of PDF, rendered by one pdftoppm process per core."""
+    folder.mkdir(exist_ok=True)
+    for old in folder.glob("*.png"):
+        old.unlink()
+    info = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, check=True).stdout
+    pages = int(re.search(r"^Pages:\s+(\d+)", info, re.M).group(1))
+    share = -(-pages // (os.cpu_count() or 1))
+    # pdftoppm pads each page number in a file name to the digits of the PDF's page count, so a process that renders
+    # only some pages names its files as one process rendering all of them would.
+    renders = []
+    for first in range(1, pages + 1, share):
+        last = min(first + share - 1, pages)
+        renders.append(subprocess.Popen(["pdftoppm", "-r", "36", "-png", "-f", str(first), "-l", str(last), str(pdf),
+                                         str(folder / "slide")]))
+    for render in renders:
+        if render.wait() != 0:
+            raise subprocess.CalledProcessError(render.returncode, render.args)
+
+
 def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
     """Import out.pptx into Keynote, set the dissolves into step slides, save the deck, give its connection lines their
     gaps, and save the PDF, the baseline export, and the PNG previews."""
@@ -2004,10 +2025,7 @@ def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
     if publish.returncode != 0:
         sys.exit(f"Keynote could not export {out.key}: {publish.stderr.strip()}")
     out.record.write_text(digest(out.key) + "\n")
-    out.png.mkdir(exist_ok=True)
-    for old in out.png.glob("*.png"):
-        old.unlink()
-    subprocess.run(["pdftoppm", "-r", "36", "-png", str(out.pdf), str(out.png / "slide")], check=True)
+    write_previews(out.pdf, out.png)
 
 
 @dataclasses.dataclass

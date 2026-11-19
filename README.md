@@ -10,7 +10,7 @@ uv tool install --editable ~/Code/1_resources/md-to-key
 
 The install puts `md-to-key` in `~/.local/bin`. An editable install runs the code in this folder, so changes here apply without reinstalling.
 
-The build needs Python 3.11 or later, Keynote (the path is `KEYNOTE_APP` in `src/md_to_key/talk.py`), Helvetica Neue, JetBrainsMonoNL Nerd Font in `~/Library/Fonts`, and `pdftoppm` from poppler. macOS asks once for permission to let the terminal control Keynote. Keynote stops rendering while the screen is locked, so a build needs an unlocked screen.
+The build needs Python 3.11 or later, Keynote (the path is `KEYNOTE_APP` in `src/md_to_key/talk.py`), Helvetica Neue, JetBrainsMonoNL Nerd Font in `~/Library/Fonts`, and `pdftoppm` and `pdfinfo` from poppler. macOS asks once for permission to let the terminal control Keynote. Keynote stops rendering while the screen is locked, so a build needs an unlocked screen.
 
 [skill/SKILL.md](skill/SKILL.md) holds the rules for agents that write talks. Link it into Claude Code's skills folder to load it in every project:
 
