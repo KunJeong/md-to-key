@@ -31,7 +31,7 @@ Source format, one file for the whole talk:
 SCENE lines:
 
     ...                                   first line only: inherit the previous slide's
-                                          scene and join the two slides with Magic Move
+                                          scene and join the two slides with a dissolve
     ID[,ID] [KIND] ["TEXT"] [@X,Y] [WxH] [FLAGS] [key=value]
                                           create the object, or update it if ID exists
     -ID[,ID]                              remove objects and their arrows
@@ -1984,11 +1984,11 @@ def connector_gaps(slides: list[Slide], style: Style) -> dict[tuple[int, str], f
 
 
 def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
-    """Import out.pptx into Keynote, set Magic Move, save the deck, give its connection lines their gaps, and save the
-    PDF, the baseline export, and the PNG previews."""
+    """Import out.pptx into Keynote, set the dissolves into step slides, save the deck, give its connection lines their
+    gaps, and save the PDF, the baseline export, and the PNG previews."""
     document = open_in_keynote(out.pptx)
-    magic = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
-    finish = keynote_script("finish.applescript", document, str(out.key), magic)
+    steps = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
+    finish = keynote_script("finish.applescript", document, str(out.key), steps)
     if finish.returncode != 0:
         sys.exit(f"Keynote could not save {out.key}: {finish.stderr.strip()}")
     # Keynote's PowerPoint import joins a connection line to the edges of its objects, and only the saved document

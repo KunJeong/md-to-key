@@ -24,7 +24,7 @@ ln -s ~/Code/1_resources/md-to-key/skill ~/.claude/skills/md-to-key
 md-to-key build talk.md
 ```
 
-`build` has Keynote import the talk, sets Magic Move between step slides, and writes these files beside `talk.md`:
+`build` has Keynote import the talk, sets a 0.2-second dissolve into each step slide, and writes these files beside `talk.md`:
 
 ```
 talk.md
@@ -62,7 +62,7 @@ The build refuses to overwrite `talk.key` if it changed after the last build, wh
 > Independent implementations of the same rules
 
 ```scene
-...                                            same shapes as the previous slide, joined by Magic Move
+...                                            same shapes as the previous slide, joined by a dissolve
 k1,k2,k3 hi                                    restyle three boxes
 h1 -> n1                                       redeclare an arrow to change its style
 ```
