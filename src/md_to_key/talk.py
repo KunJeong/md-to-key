@@ -58,7 +58,6 @@ import pathlib
 import re
 import subprocess
 import sys
-import time
 import types
 
 from lxml import etree
@@ -1963,18 +1962,11 @@ def prepare_overwrite(out: Outputs, *, force: bool):
 
 
 def open_in_keynote(path: pathlib.Path) -> str:
-    """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens once
-    Keynote lists that document."""
-    # Keynote usually names the document after the file, but it adds a number such as "talk 2" when the name was in
-    # use recently, so the new document is the one whose name was not open before.
-    before = set(keynote_documents())
-    subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(path)], check=True)
-    for _ in range(60):
-        new = [n for n in keynote_documents() if n not in before and n.startswith(path.stem)]
-        if new:
-            return new[0]
-        time.sleep(1)
-    sys.exit(f"Keynote did not open {path}. Check Keynote for an error message.")
+    """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens."""
+    result = keynote_script("open.applescript", str(path))
+    if result.returncode != 0:
+        sys.exit(f"Keynote could not open {path}: {result.stderr.strip()}")
+    return result.stdout.strip()
 
 
 def connector_gaps(slides: list[Slide], style: Style) -> dict[tuple[int, str], float]:
