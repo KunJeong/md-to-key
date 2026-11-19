@@ -1962,13 +1962,13 @@ def prepare_overwrite(out: Outputs, *, force: bool):
             check_unedited(out)  # closing saves an edit made after the first check
 
 
-def open_in_keynote(path: pathlib.Path, *, front: bool = False) -> str:
-    """Open PATH in Keynote, and return the name of the document it opens once Keynote lists that document. Keynote
-    comes to the front only when FRONT is set."""
+def open_in_keynote(path: pathlib.Path) -> str:
+    """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens once
+    Keynote lists that document."""
     # Keynote usually names the document after the file, but it adds a number such as "talk 2" when the name was in
     # use recently, so the new document is the one whose name was not open before.
     before = set(keynote_documents())
-    subprocess.run(["open", *([] if front else ["-g"]), "-a", KEYNOTE_APP, str(path)], check=True)
+    subprocess.run(["open", "-g", "-a", KEYNOTE_APP, str(path)], check=True)
     for _ in range(60):
         new = [n for n in keynote_documents() if n not in before and n.startswith(path.stem)]
         if new:
@@ -2004,9 +2004,10 @@ def write_previews(pdf: pathlib.Path, folder: pathlib.Path):
             raise subprocess.CalledProcessError(render.returncode, render.args)
 
 
-def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
+def save_with_keynote(out: Outputs, slides: list[Slide], style: Style, *, keep_open: bool):
     """Import out.pptx into Keynote, set the dissolves into step slides, save the deck, give its connection lines their
-    gaps, and save the PDF, the baseline export, and the PNG previews."""
+    gaps, and save the PDF, the baseline export, and the PNG previews. Keynote keeps the deck open when KEEP_OPEN is
+    set."""
     document = open_in_keynote(out.pptx)
     steps = ",".join(str(n) for n, sl in enumerate(slides, 0) if sl.continues and n > 0)
     finish = keynote_script("finish.applescript", document, str(out.key), steps)
@@ -2021,7 +2022,8 @@ def save_with_keynote(out: Outputs, slides: list[Slide], style: Style):
         except (ValueError, IndexError, KeyError) as e:
             print(f"warning: connection lines in {out.key.name} keep no gap, because the file was not as expected: {e}")
     document = open_in_keynote(out.key)
-    publish = keynote_script("publish.applescript", document, str(out.pdf), str(out.baseline))
+    publish = keynote_script("publish.applescript", document, str(out.pdf), str(out.baseline),
+                             "keep" if keep_open else "close")
     if publish.returncode != 0:
         sys.exit(f"Keynote could not export {out.key}: {publish.stderr.strip()}")
     out.record.write_text(digest(out.key) + "\n")
@@ -2094,13 +2096,14 @@ def build(src: pathlib.Path, *, force: bool, open_deck: bool):
     # deck open.
     talk = write_pptx(src, out)
     prepare_overwrite(out, force=force)
-    save_with_keynote(out, talk.slides, talk.style)
+    save_with_keynote(out, talk.slides, talk.style, keep_open=open_deck)
     out.source_record.write_text(source + "\n")
     print("wrote", out.key)
     print("wrote", out.pdf)
     print("previews in", out.png)
     if open_deck:
-        open_in_keynote(out.key, front=True)
+        # Keynote shows the deck it already has open instead of opening a second copy.
+        subprocess.run(["open", "-a", KEYNOTE_APP, str(out.key)], check=True)
         print(f"opened {out.key.name} in Keynote")
 
 

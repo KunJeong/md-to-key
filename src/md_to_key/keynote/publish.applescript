@@ -1,4 +1,5 @@
--- usage: osascript publish.applescript DOCNAME OUT.pdf OUT.pptx : export the open document DOCNAME as PDF and as PowerPoint, close it without saving
+-- usage: osascript publish.applescript DOCNAME OUT.pdf OUT.pptx close|keep : export the open document DOCNAME as PDF and as PowerPoint, then close it without saving or keep it open
+-- Exporting leaves the document without unsaved changes, so a kept document does not stop the next build.
 on run argv
 	tell application id "com.apple.Keynote"
 		set d to first document whose name is (item 1 of argv)
@@ -9,6 +10,6 @@ on run argv
 			close d saving no
 			error msg
 		end try
-		close d saving no
+		if item 4 of argv is "close" then close d saving no
 	end tell
 end run
