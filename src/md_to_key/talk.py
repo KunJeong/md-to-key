@@ -107,6 +107,9 @@ class Run:
     sup: bool = False
 
 
+SUB_SHIFT = 0.25  # how far a subscript sits below the baseline, as a fraction of the text size
+SUP_SHIFT = 0.30  # how far a superscript sits above the baseline
+
 KEYWORDS = {
     "if", "else", "elif", "def", "return", "for", "in", "not", "and", "or", "assert",
     "while", "rule", "relation", "def", "var", "syntax", "otherwise", "let", "None", "True", "False",
@@ -264,6 +267,21 @@ def runs_width(runs: list[Run], pt: float, style: Style) -> float:
 def line_height(runs: list[Run], pt: float, pitch: float) -> float:
     """Height of a line of RUNS: the pitch, or the height of a taller equation in the line."""
     return max([pitch] + [latex.measure(r.text, pt)[1] * 1.15 for r in runs if r.math])
+
+
+def vertical_metrics(style: Style, face: str, pt: float) -> tuple[float, float, float]:
+    """The ascent, the descent, and the line gap of FACE at size PT."""
+    f = font(style, face, 1000).font
+    return f.ascent * pt / 1000, f.descent * pt / 1000, (f.height - f.ascent - f.descent) * pt / 1000
+
+
+def overhang(runs: list[Run], pt: float, pitch: float, style: Style) -> float:
+    """How far the lowest glyph of a line of RUNS reaches below the line, when the line is PITCH tall. Keynote puts the
+    baseline of such a line below its top by the ascent and half the line gap of the regular face, so code text or a
+    subscript can reach below the line."""
+    ascent, _, gap = vertical_metrics(style, "regular", pt)
+    depth = max((vertical_metrics(style, r.face, pt)[1] + (SUB_SHIFT * pt if r.sub else 0) for r in runs), default=0)
+    return max(0.0, ascent + gap / 2 + depth - pitch)
 
 
 # ---------------------------------------------------------------- model
@@ -865,14 +883,20 @@ def body_runs(para: Paragraph, style: Style) -> list[list[Run]]:
 
 
 def body_height(paragraphs: list[Paragraph], style: Style) -> float:
+    """Height of the body text, down to the lowest glyph of its last line."""
     body = style.body
     height = 0.0
+    last: list[Run] = []  # the last line, when its paragraph has the fixed line height of set_line_spacing
     for k, para in enumerate(paragraphs):
         width = body_width(style) - paragraph_margin(para, style)
-        for runs in body_runs(para, style):
-            height += len(wrapped_lines(runs, body.size, width, style)) * line_height(runs, body.size, body.pitch)
+        para_runs = body_runs(para, style)
+        fixed = not any(r.math for runs in para_runs for r in runs)
+        for runs in para_runs:
+            lines = wrapped_lines(runs, body.size, width, style)
+            height += len(lines) * line_height(runs, body.size, body.pitch)
+            last = lines[-1] if fixed else []
         height += paragraph_gap(para, paragraphs[k - 1] if k else None, style)
-    return height
+    return height + overhang(last, body.size, body.pitch, style)
 
 
 def set_line_spacing(p, lines: list[list[Run]], pitch: float):
@@ -1085,7 +1109,8 @@ def add_runs(p, runs: list[Run], pt: float, style: Style, track: float = 0):
             run.font.italic = True
         run.font.color.rgb = RGBColor.from_string(r.color)
         if r.sub or r.sup:
-            run._r.get_or_add_rPr().set("baseline", "-25000" if r.sub else "30000")
+            shift = -SUB_SHIFT if r.sub else SUP_SHIFT
+            run._r.get_or_add_rPr().set("baseline", str(round(shift * 100000)))
         if track:
             run._r.get_or_add_rPr().set("spc", str(int(track * 100)))
 
@@ -1470,6 +1495,7 @@ def add_title(s, sl: Slide, style: Style):
 def set_body(ph, sl: Slide, style: Style):
     """Write the body of SL into the body placeholder PH."""
     paragraphs = parse_body(sl.body)
+    # Keynote shrinks text that runs past a body placeholder, whatever the slide or the master asks for.
     tf = fill_placeholder(ph, style.slide.margin, style.body.y, body_width(style), body_height(paragraphs, style))
     write_body(tf, paragraphs, style)
 

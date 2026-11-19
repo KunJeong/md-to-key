@@ -237,6 +237,43 @@ class BodyTest(Build):
                   if ph.placeholder_format.type == PP_PLACEHOLDER.BODY]
         self.assertEqual(bodies, [1])
 
+    def test_the_body_reaches_below_its_lines_only_for_code_or_a_subscript_on_the_last_line(self):
+        prs = self.pptx("""
+            ## S
+
+            ### Plain
+
+            > One
+            > two
+
+            Script.
+
+            ### Code first
+
+            > One `code`
+            > two
+
+            Script.
+
+            ### Code last
+
+            > One
+            > two `code`
+
+            Script.
+
+            ### Subscript last
+
+            > One
+            > two P4_{16}
+
+            Script.
+            """)
+        plain, code_first, code_last, subscript_last = (box(shape(prs, k, "body"))[3] for k in range(4))
+        self.assertEqual(code_first, plain)
+        self.assertGreater(code_last, plain)
+        self.assertGreater(subscript_last, plain)
+
 
 class MathTest(Build):
     def test_inline_math_becomes_office_math_and_table_math_becomes_text(self):
