@@ -153,6 +153,7 @@ label-color = "gray"
 [lint]
 body-lines = 3        # lines of body text on a slide, counting wrapped lines
 body-words = 25       # words of body text on a slide
+title-lines = 2       # lines of a slide title, counting wrapped lines
 
 [table]
 cell-pad-x = 30

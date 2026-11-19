@@ -48,7 +48,7 @@ The build refuses to overwrite `talk.key` if it changed after the last build, wh
 | --- | --- |
 | `md-to-key pptx talk.md` | only `.md-to-key/talk/talk.pptx`, without Keynote |
 | `md-to-key pull talk.md [--dry-run]` | the edits made in `talk.key`, written into `talk.md` |
-| `md-to-key lint talk.md` | slides with more body lines or words than the stylesheet's `[lint]` table allows, titles and footer labels that wrap, shapes off the slide, slides without a script, and LaTeX commands or colors the build does not know |
+| `md-to-key lint talk.md` | slides with more body lines, body words, or title lines than the stylesheet's `[lint]` table allows, footer labels that wrap, shapes off the slide, slides without a script, and LaTeX commands or colors the build does not know |
 | `md-to-key time talk.md [WPM]` | spoken time per slide at 130 words per minute, compared with `<!-- 1m 15s -->` checkpoints, with unnumbered slides and their checkpoints left out of the total |
 | `md-to-key notes-export "Deck.key"` | the presenter notes of an open Keynote document as one Markdown file |
 | `md-to-key notes-import "Deck.key" notes.md` | notes edited in that file, written back slide by slide |
@@ -135,6 +135,8 @@ The `>` lines of a slide are its body, which goes into the body placeholder of K
 | an indented paragraph after a blank line in a list | a paragraph inside the item above it, without a marker |
 
 Long lines wrap at the slide margin, and tables go below the body. The slide master carries the body style of the stylesheet, so text typed into a new slide in Keynote matches.
+
+A title wraps at the slide margin too. Each title line after the first moves the body and the tables down by one title line. Scene objects and code panels keep their coordinates.
 
 ### Inline markup
 

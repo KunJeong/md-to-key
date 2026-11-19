@@ -837,7 +837,7 @@ def layout(slide: Slide, style: Style, errors: list[str]):
         place(o)
 
     body = style.body
-    y = body.y + (body_height(parse_body(slide.body), style) + body.block_gap if slide.body else 0)
+    y = body_top(slide, style) + (body_height(parse_body(slide.body), style) + body.block_gap if slide.body else 0)
     for t in slide.tables:
         layout_table(t, y, style)
         y += t.h + body.block_gap
@@ -847,16 +847,20 @@ def body_width(style: Style) -> float:
     return style.slide.width - 2 * style.slide.margin
 
 
-def wrapped_lines(runs: list[Run], pt: float, width: float, style: Style) -> list[list[Run]]:
+def wrapped_lines(runs: list[Run], pt: float, width: float, style: Style, track: float = 0) -> list[list[Run]]:
     """The words of each line that RUNS take in a text box WIDTH wide that breaks lines between words. An equation is
-    one word."""
+    one word. TRACK is the character spacing, which widens each word by TRACK per character."""
     words = [w for r in runs
              for w in ([r] if r.math else [dataclasses.replace(r, text=t) for t in re.findall(r"\S+\s*|\s+", r.text)])]
+
+    def width_of(word: Run) -> float:
+        return run_width(word, pt, style) + (0 if word.math else track * len(word.text))
+
     lines: list[list[Run]] = [[]]
     used = 0.0
     for word in words:
-        w = run_width(word, pt, style)
-        trimmed = w if word.math else run_width(dataclasses.replace(word, text=word.text.rstrip()), pt, style)
+        w = width_of(word)
+        trimmed = w if word.math else width_of(dataclasses.replace(word, text=word.text.rstrip()))
         if used and used + trimmed > width:
             lines.append([])
             used = 0.0
@@ -1484,19 +1488,36 @@ def fill_placeholder(ph, x: float, y: float, w: float, h: float):
     return tf
 
 
+def title_lines(sl: Slide, style: Style) -> list[list[Run]]:
+    """The words of each line of the title of SL, which wraps at the width of the body."""
+    ts = style.title
+    return wrapped_lines(parse_inline(sl.title, "regular", ts.color, style), ts.size, body_width(style), style,
+                         track=title_tracking(style))
+
+
+def body_top(sl: Slide, style: Style) -> float:
+    """The top of the body of SL, which moves down by one title line for each line of the title after the first."""
+    ts = style.title
+    return style.body.y + (len(title_lines(sl, style)) - 1) * ts.size * ts.pitch
+
+
 def add_title(s, sl: Slide, style: Style):
     # A text box rather than the title placeholder, because Keynote rounds the character spacing of placeholder
     # text to whole points.
     ts = style.title
-    add_text(s, style.slide.margin, ts.y, body_width(style), 100, [parse_inline(sl.title, "regular", ts.color, style)],
-             ts.size, ts.size * ts.pitch, style, track=title_tracking(style))
+    pitch = ts.size * ts.pitch
+    tb = add_text(s, style.slide.margin, ts.y, body_width(style), len(title_lines(sl, style)) * pitch,
+                  [parse_inline(sl.title, "regular", ts.color, style)], ts.size, pitch, style,
+                  track=title_tracking(style))
+    tb.text_frame.word_wrap = True
 
 
 def set_body(ph, sl: Slide, style: Style):
     """Write the body of SL into the body placeholder PH."""
     paragraphs = parse_body(sl.body)
     # Keynote shrinks text that runs past a body placeholder, whatever the slide or the master asks for.
-    tf = fill_placeholder(ph, style.slide.margin, style.body.y, body_width(style), body_height(paragraphs, style))
+    tf = fill_placeholder(ph, style.slide.margin, body_top(sl, style), body_width(style),
+                          body_height(paragraphs, style))
     write_body(tf, paragraphs, style)
 
 
@@ -1762,11 +1783,9 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
             out.append(f"slide {n} ({sl.title[:30]}): {rows} body lines; the limit is {style.lint.body_lines}")
         if words > style.lint.body_words:
             out.append(f"slide {n}: {words} body words; the limit is {style.lint.body_words}")
-        title_runs = parse_inline(sl.title, "regular", ink, style)
-        title_w = (runs_width(title_runs, style.title.size, style)
-                   + title_tracking(style) * sum(len(r.text) for r in title_runs))
-        if title_w > width - 2 * margin and not sl.centered:
-            out.append(f"slide {n}: title is {title_w:.0f} pt wide and wraps; the limit is {width - 2 * margin}")
+        title_rows = len(title_lines(sl, style))
+        if title_rows > style.lint.title_lines and not sl.centered:
+            out.append(f"slide {n}: {title_rows} title lines; the limit is {style.lint.title_lines}")
         texts = slide_texts(sl, style)
         for cls in sorted({c for t in texts for c in span_classes(t)} - set(style.colors) - set(style.kinds)):
             out.append(f"slide {n}: [text]{{.{cls}}} names neither a color nor a kind of the stylesheet")
