@@ -415,6 +415,14 @@ class LinkTest(Build):
         self.assertEqual("".join(r.text for r in runs), "Wasm 3.0")
         self.assertEqual({r.hyperlink.address for r in runs}, {"https://example.org/w"})
 
+    def test_the_theme_gives_links_the_stylesheet_link_color(self):
+        scene = SCENE.format(scene='fn text "[Kowalski](https://example.org/k)" @200,300')
+        prs = self.pptx("---\nstyle: talk.style.toml\n---\n" + textwrap.dedent(scene),
+                        files={"talk.style.toml": '[slide]\nlink-color = "coral"\n'})
+        theme = etree.fromstring(prs.slide_master.part.part_related_by(talk.RT.THEME).blob)
+        colors = [theme.find(f".//{qn(slot)}/{qn('a:srgbClr')}").get("val") for slot in ("a:hlink", "a:folHlink")]
+        self.assertEqual(colors, ["FF644E", "FF644E"])
+
 
 class ArrowTest(Build):
     def test_arrows_that_keynote_routes_alike_become_connection_lines(self):

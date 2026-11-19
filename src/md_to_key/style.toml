@@ -71,6 +71,7 @@ width = 1920
 height = 1080
 margin = 99           # left and right margin of the title, the body, and the footer
 content-bottom = 990  # lint reports objects that reach below this line
+link-color = "gray"   # Keynote draws every link and its underline in this color, whatever color its text has
 
 [title]
 y = 79

@@ -1722,6 +1722,19 @@ def add_slide_number(s, n: int):
     s.shapes._spTree.append(sp)
 
 
+def set_link_color(prs, color: str):
+    """Make COLOR the theme's color for links, before and after a click. Keynote draws a link in that color whatever
+    color its text has."""
+    theme = prs.slide_master.part.part_related_by(RT.THEME)
+    root = etree.fromstring(theme.blob)
+    for name in ("a:hlink", "a:folHlink"):
+        slot = root.find(f".//{qn(name)}")
+        for child in list(slot):
+            slot.remove(child)
+        etree.SubElement(slot, qn("a:srgbClr")).set("val", color)
+    theme._blob = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
 def make_deck(slides: list[Slide], style: Style) -> Presentation:
     """The deck of SLIDES. The cover and section dividers set their title in the middle of the slide. Every other
     slide takes the layout of its section, with its body, when it has one, in the body placeholder. The slides of
@@ -1731,6 +1744,7 @@ def make_deck(slides: list[Slide], style: Style) -> Presentation:
         prs.part.drop_rel(sid.rId)
         prs.slides._sldIdLst.remove(sid)
     style_master(prs, style)
+    set_link_color(prs, style.slide.link_color)
     add_page_number(prs, sum(not sl.unnumbered for sl in slides), style)
     layouts = add_layouts(prs, slides, style)
     for n, sl in enumerate(slides, 1):
