@@ -28,33 +28,44 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 
 ## Editing while the speaker types
 
-The speaker may keep typing in `TALK.md` in Obsidian while you work. Obsidian saves the speaker's typing every few seconds, so an edit written straight into `TALK.md` can be overwritten, or can fail because the file changed after you read it. Never edit `TALK.md` directly, and never ask the speaker to stop typing. Edit a hidden copy, and merge the copy into the speaker's text at the end:
+The speaker may keep typing in `TALK.md` in Obsidian while you work. Obsidian saves the speaker's typing every few seconds, so an edit written straight into `TALK.md` can be overwritten, or can fail because the file changed after you read it. Never edit `TALK.md` directly, and never ask the speaker to stop typing. Edit a copy, and merge the copy into the speaker's text at the end.
 
-1. Before the first edit, copy the talk twice in its own folder. Obsidian does not list files whose names start with a dot, and a copy in the talk's folder keeps the path of the talk's stylesheet valid.
+Keep the copies, and every other temporary file such as a preview of one slide, in the folder `.md-to-key/` beside the talk. md-to-key writes its builds there, so a vault that tracks the talk in git ignores that folder, and Obsidian does not list it. A copy written next to the talk would be committed with the vault.
+
+1. Before the first edit, copy the talk twice into `.md-to-key/`. If the talk's front matter names a stylesheet with `style:`, link that file into `.md-to-key/` under the same name, because a copy reads its stylesheet from its own folder. `STYLE.toml` below stands for that name.
 
    ```bash
-   cp TALK.md .TALK.base.md
-   cp TALK.md .TALK.agent.md
+   mkdir -p .md-to-key
+   cp TALK.md .md-to-key/TALK.base.md
+   cp TALK.md .md-to-key/TALK.agent.md
+   ln -sf ../STYLE.toml .md-to-key/STYLE.toml
    ```
 
-2. Make every edit in `.TALK.agent.md`. Check it with the steps under [After every change](#after-every-change), run on `.TALK.agent.md`, and build it with `md-to-key build --no-open .TALK.agent.md` so that its deck stays closed.
+   In a folder that git tracks, check that git ignores the copies with `git check-ignore -q .md-to-key/TALK.agent.md`. If the check fails, tell the speaker before you go on, because git would record every copy.
+
+2. Make every edit in `.md-to-key/TALK.agent.md`. Check it with the steps under [After every change](#after-every-change), run on that copy, and build it with `md-to-key build --no-open .md-to-key/TALK.agent.md` so that its deck stays closed. Its previews are in `.md-to-key/.md-to-key/TALK.agent/png/`.
 3. Merge your edits into a snapshot of the speaker's current text:
 
    ```bash
-   cp TALK.md .TALK.speaker.md
-   git merge-file -p .TALK.speaker.md .TALK.base.md .TALK.agent.md > .TALK.merged.md
+   cp TALK.md .md-to-key/TALK.speaker.md
+   git merge-file -p .md-to-key/TALK.speaker.md .md-to-key/TALK.base.md .md-to-key/TALK.agent.md > .md-to-key/TALK.merged.md
    ```
 
    - Exit code 0 means the merge is clean. Replace the talk only if the speaker saved nothing since the snapshot, and otherwise run step 3 again:
 
      ```bash
-     cmp -s TALK.md .TALK.speaker.md && cp .TALK.merged.md TALK.md
+     cmp -s TALK.md .md-to-key/TALK.speaker.md && cp .md-to-key/TALK.merged.md TALK.md
      ```
 
-   - A positive exit code is the number of places where the speaker and you changed the same lines, which `.TALK.merged.md` marks with `<<<<<<<` and `>>>>>>>`. Leave `TALK.md` alone. Show the speaker each conflict, and ask which text to keep. Write the chosen text in place of each marked conflict in `.TALK.merged.md`, then run `mv .TALK.merged.md .TALK.agent.md` and `mv .TALK.speaker.md .TALK.base.md`, and run step 3 again.
+   - A positive exit code is the number of places where the speaker and you changed the same lines, which `TALK.merged.md` marks with `<<<<<<<` and `>>>>>>>`. Leave `TALK.md` alone. Show the speaker each conflict, and ask which text to keep. Write the chosen text in place of each marked conflict in `.md-to-key/TALK.merged.md`, then run `mv .md-to-key/TALK.merged.md .md-to-key/TALK.agent.md` and `mv .md-to-key/TALK.speaker.md .md-to-key/TALK.base.md`, and run step 3 again.
 
 4. Build `TALK.md`, and check it as under [After every change](#after-every-change).
-5. Delete the copies and the build of your copy: `.TALK.base.md`, `.TALK.agent.md`, `.TALK.speaker.md`, `.TALK.merged.md`, `.TALK.agent.key`, and `.md-to-key/.TALK.agent/`.
+5. Delete the copies, the stylesheet link and the build of your copy:
+
+   ```bash
+   rm -f .md-to-key/TALK.base.md .md-to-key/TALK.agent.md .md-to-key/TALK.speaker.md .md-to-key/TALK.merged.md .md-to-key/TALK.agent.key .md-to-key/STYLE.toml
+   rm -rf .md-to-key/.md-to-key/TALK.agent
+   ```
 
 ## After every change
 
