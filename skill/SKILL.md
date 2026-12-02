@@ -5,13 +5,13 @@ description: Write, revise, and build talks with md-to-key, which compiles one M
 
 # md-to-key
 
-A talk is one Markdown file. [README.md](/Users/kunjeong/Code/1_resources/md-to-key/README.md) documents the source format, the commands, and the files a build writes. Read it before writing scene lines.
+A talk is one Markdown file. This skill's folder is a link to the folder `skill/` in the md-to-key repository, and `realpath` on the skill's folder prints where the repository is. The repository's `README.md` documents the source format, the commands, and the files a build writes. Read it before writing scene lines.
 
 The deck is built from the talk file, so edit the talk file and never the generated `.pptx` or `.key`.
 
 ## Division of work
 
-The speaker owns the script, the order of ideas, and the style. The agent owns scene lines, coordinates, and checking the rendered slides. Every color, font, and size comes from the stylesheet, `src/md_to_key/style.toml`, and from the talk's own stylesheet when its front matter names one. Use the kinds and arrow styles the stylesheets define. To get a look they do not give, ask the speaker for the kind or color to add, and never edit a stylesheet unasked.
+The speaker owns the script, the order of ideas, and the style. The agent owns scene lines, coordinates, and checking the rendered slides. Every color, font, and size comes from the repository's stylesheet, `src/md_to_key/style.toml`, and from the talk's own stylesheet when its front matter names one. Use the kinds and arrow styles the stylesheets define. To get a look they do not give, ask the speaker for the kind or color to add, and never edit a stylesheet unasked.
 
 ## Slide rules
 

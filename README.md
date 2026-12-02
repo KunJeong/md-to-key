@@ -4,18 +4,34 @@
 
 ## Setup
 
+md-to-key runs on macOS. Homebrew installs the tools it needs:
+
+- uv installs md-to-key and Python 3.11 or later.
+- poppler's `pdftoppm` and `pdfinfo` render the previews.
+- JetBrainsMonoNL Nerd Font is the code font.
+
 ```bash
-uv tool install --editable ~/Code/1_resources/md-to-key
+brew install uv poppler
+brew install --cask font-jetbrains-mono-nerd-font
 ```
 
-The install puts `md-to-key` in `~/.local/bin`. An editable install runs the code in this folder, so changes here apply without reinstalling.
-
-The build needs Python 3.11 or later, Keynote, Helvetica Neue, JetBrainsMonoNL Nerd Font in `~/Library/Fonts`, and `pdftoppm` and `pdfinfo` from poppler. md-to-key uses Keynote Creator Studio when it is installed, and the App Store Keynote otherwise. It looks for both in `/Applications` and `~/Applications`. macOS asks once for permission to let the terminal control Keynote. Keynote stops rendering while the screen is locked, so a build needs an unlocked screen.
-
-[skill/SKILL.md](skill/SKILL.md) holds the rules for agents that write talks. Link it into Claude Code's skills folder to load it in every project:
+Clone the repository and install md-to-key from the clone:
 
 ```bash
-ln -s ~/Code/1_resources/md-to-key/skill ~/.claude/skills/md-to-key
+git clone git@github.com:KunJeong/md-to-key.git
+cd md-to-key
+uv tool install --editable .
+```
+
+The install puts `md-to-key` in `~/.local/bin`, and `uv tool update-shell` adds that folder to the shell's search path. An editable install runs the code in the clone, so `git pull` updates md-to-key without reinstalling.
+
+The build needs Keynote. md-to-key uses Keynote Creator Studio when it is installed, and the App Store Keynote otherwise. It looks for both in `/Applications` and `~/Applications`. macOS asks once for permission to let the terminal control Keynote. Keynote stops rendering while the screen is locked, so a build needs an unlocked screen. The slides also use Helvetica Neue and STIX Two, which come with macOS.
+
+[skill/SKILL.md](skill/SKILL.md) holds the rules for agents that write talks. Run these commands in the clone to link the skill into Claude Code's skills folder, which loads it in every project:
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skill" ~/.claude/skills/md-to-key
 ```
 
 ## Commands
