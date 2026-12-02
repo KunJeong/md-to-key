@@ -27,7 +27,7 @@ The install puts `md-to-key` in `~/.local/bin`, and `uv tool update-shell` adds 
 
 The build needs Keynote. md-to-key uses Keynote Creator Studio when it is installed, and the App Store Keynote otherwise. It looks for both in `/Applications` and `~/Applications`. macOS asks once for permission to let the terminal control Keynote. Keynote stops rendering while the screen is locked, so a build needs an unlocked screen. The slides also use Helvetica Neue and STIX Two, which come with macOS.
 
-[skill/SKILL.md](skill/SKILL.md) holds the rules for agents that write talks. Run these commands in the clone to link the skill into Claude Code's skills folder, which loads it in every project:
+[skill/SKILL.md](skill/SKILL.md) holds the slide style and the rules for agents that write talks. Run these commands in the clone to link the skill into Claude Code's skills folder, which loads it in every project:
 
 ```bash
 mkdir -p ~/.claude/skills

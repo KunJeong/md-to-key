@@ -13,6 +13,10 @@ The deck is built from the talk file, so edit the talk file and never the genera
 
 The speaker owns the script, the order of ideas, and the style. The agent owns scene lines, coordinates, and checking the rendered slides. Every color, font, and size comes from the repository's stylesheet, `src/md_to_key/style.toml`, and from the talk's own stylesheet when its front matter names one. Use the kinds and arrow styles the stylesheets define. To get a look they do not give, ask the speaker for the kind or color to add, and never edit a stylesheet unasked.
 
+The talk holds slides, the script, and visible footnotes, with no comments. The source or evidence of each claim, number, and excerpt on a slide goes in a separate file beside the talk, under the slide's title. Update the entry when you change the claim, and delete the slide's entries when you drop the slide.
+
+Before you drop or replace a slide, save a copy of the talk in a folder `archive/` beside it. Then delete the slide's script and every comment that the change made outdated.
+
 ## Slide rules
 
 - A section is a `## ` heading and a slide is a `### ` heading. End a section heading with `{.divider}` only for a section that the speaker wants announced by its own slide, such as Backups.
@@ -23,7 +27,15 @@ The speaker owns the script, the order of ideas, and the style. The agent owns s
 - To add space under a body line, write a `>` line that holds only `<br>` below it. It adds one empty line, which the limit does not count.
 - Prefer one diagram over several text boxes. Place shapes freely on the canvas where the explanation needs them, not on a grid or in a vertical stack.
 - To present a diagram in stages, write the next slide with `...` as the first scene line and change only what the speaker talks about next. Mark the current part with `hi` and return earlier parts to `box`.
+- Shapes keep their positions across the slides of a build. A slide that continues the figure of the slide before it keeps that slide's title and adds one point, highlighted when the point is new.
+- A highlight shows the one place to look, mostly on a slide that builds a large figure in stages. The highlights are the kinds `hi`, `mark`, `red`, and `solid`, the arrow style `hi`, and `\textcolor{coral}` in LaTeX. A slide that shows several things at the same level uses `box`, `text`, `note`, and `label` throughout, and a closing statement at the bottom of a slide is plain `text`.
+- Put text that a box or a table holds only as sentences in `>` body lines. Keep a box where an arrow or a later slide of the build relates it to other shapes.
+- Put code in code panels. A slide that sets several excerpts side by side gives each panel a smaller kind from the talk's stylesheet, as in `{#r small-code @99,240}`, and keeps the code out of frames.
+- When several slides discuss the same code, show it in one panel with line numbers, in the same place on each slide. Notes then name parts of the code by line number.
 - Highlight code with `mark on=ID match="..."`, or whole lines with `mark on=ID line=N-M`, never with a hand-placed rectangle.
+- md-to-key leaves out an arrow that starts or ends at a code panel, without an error. Draw such an arrow from or to a `mark` on the code.
+- Give each quote, and each excerpt from a real document or source file, its source in a footnote. Mark the quote with a superscript number such as `¹`, and write the footnote in a footnote kind of the talk's stylesheet. Link the footnote's text to the source with `[text](url)`, and keep the superscript number outside the link. Link a GitHub file at a fixed commit and the cited lines.
+- Mark unfinished content on a slide with `[TODO]{.red}`, and a question that the talk leaves open with `[OPEN]{.red}`.
 - Write math as LaTeX: `$...$` inside text, and a `math` object for a display equation in a diagram. Write an inference rule or a derivation as a `math` object with mathpartir's `\inferrule[name]{premises}{conclusion}`, with `\and` between premises.
 
 ## Editing while the speaker types
