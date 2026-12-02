@@ -155,6 +155,7 @@ label-color = "gray"
 body-lines = 3        # lines of body text on a slide, counting wrapped lines
 body-words = 25       # words of body text on a slide
 title-lines = 2       # lines of a slide title, counting wrapped lines
+arrow-length = 60     # shortest straight part that ends in an arrowhead, which covers 30 pt of it on a 6 pt line
 
 [table]
 cell-pad-x = 30

@@ -1857,6 +1857,15 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
                        + style.objects.label_gap if "label" in o.keys else 0)
             if o.x is not None and (o.x < 0 or o.y < 0 or o.x + o.w + label_w > width or o.y + o.h > bottom):
                 out.append(f"slide {n}: {o.id} leaves the content area ({o.x:.0f},{o.y:.0f} {o.w:.0f}x{o.h:.0f})")
+        for e in sl.edges:
+            ends = [sl.objs.get(e.src), sl.objs.get(e.dst)]
+            if not (e.head and style.arrow(e.style.split()).head) or any(o is None or o.x is None for o in ends):
+                continue
+            (x1, y1), (x2, y2) = route(sl, e, style)[-2:]
+            length = abs(x2 - x1) + abs(y2 - y1)  # the parts of a route are horizontal or vertical
+            if length < style.lint.arrow_length:
+                out.append(f"slide {n}: the last straight part of arrow {e.src} -> {e.dst} is {length:.0f} pt; "
+                           f"the minimum is {style.lint.arrow_length}")
         for c in sl.codes:
             if c.x + c.w > width or c.y + c.h > bottom:
                 out.append(f"slide {n}: code {c.id} leaves the content area")

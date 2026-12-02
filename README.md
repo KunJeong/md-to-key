@@ -48,7 +48,7 @@ The build refuses to overwrite `talk.key` if it changed after the last build, wh
 | --- | --- |
 | `md-to-key pptx talk.md` | only `.md-to-key/talk/talk.pptx`, without Keynote |
 | `md-to-key pull talk.md [--dry-run]` | the edits made in `talk.key`, written into `talk.md` |
-| `md-to-key lint talk.md` | slides with more body lines, body words, or title lines than the stylesheet's `[lint]` table allows, footer labels that wrap, shapes off the slide or over the body text, slides without a script, and LaTeX commands or colors the build does not know |
+| `md-to-key lint talk.md` | slides with more body lines, body words, or title lines than the stylesheet's `[lint]` table allows, footer labels that wrap, shapes off the slide or over the body text, arrows too short to show a line behind the arrowhead, slides without a script, and LaTeX commands or colors the build does not know |
 | `md-to-key time talk.md [WPM]` | spoken time per slide at 130 words per minute, compared with `<!-- 1m 15s -->` checkpoints, with unnumbered slides and their checkpoints left out of the total |
 | `md-to-key notes-export "Deck.key"` | the presenter notes of an open Keynote document as one Markdown file |
 | `md-to-key notes-import "Deck.key" notes.md` | notes edited in that file, written back slide by slide |
@@ -219,6 +219,8 @@ Keynote decides the route of a connection line itself. It runs a straight line b
 - an arrow to or from an `infer` object, which is several shapes
 
 A fixed path stays where it is when a box is dragged in Keynote, and the next build routes it again.
+
+An arrowhead is 30 pt long on the default 6 pt line. Lint reports an arrow whose last straight part, from its last corner or its start to its head, is shorter than the stylesheet's `[lint] arrow-length`, 60 pt by default. Two objects that a straight arrow joins therefore need 84 pt between them: 60 pt of arrow and the 12 pt gap at each end. Arrows that leave one point bend halfway to the nearest object they enter, so a `bend=N` near their source gives each branch more length. Keynote routes a connection line out of the sides of its source when the part before the bend is shorter than 22 pt, so keep that part longer.
 
 ### Code panels
 

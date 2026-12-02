@@ -458,6 +458,15 @@ class ArrowTest(Build):
         self.assertIsNotNone(line.find(".//" + qn("a:stCxn")))
         self.assertEqual(etree.QName(shape(prs, 0, "arrow a r")._element).localname, "sp")
 
+    def test_lint_reports_an_arrow_whose_last_straight_part_is_short(self):
+        path = self.write("talk.md", SCENE.format(scene=(
+            'a box "A" @200,300 200x100\n    b box "B" right-of=a gap=60\n    c box "C" right-of=b gap=84\n'
+            '    d box "D" right-of=c gap=60\n    s box "S" @800,600 200x100\n    t box "T" @700,800 200x100\n'
+            '    a -> b\n    b -> c\n    c -- d\n    s -> t')))
+        short = [m for m in self.run_command("lint", str(path)).splitlines() if "arrow" in m]
+        self.assertEqual(short, ["slide 1: the last straight part of arrow a -> b is 36 pt; the minimum is 60",
+                                 "slide 1: the last straight part of arrow s -> t is 38 pt; the minimum is 60"])
+
 
 class PullTest(unittest.TestCase):
     """pull on Keynote's exports of a deck as built and as edited: new title, body, script, code, table cell, object
