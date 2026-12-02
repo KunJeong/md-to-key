@@ -967,14 +967,15 @@ def code_replacement(n: int, sl: Slide, k: int, c: Code, pair) -> Replacement | 
                        f"line {c.line + 1}")
 
 
-def table_cells(frame, style: Style, names, sources) -> list[list[str]]:
-    """The cells of the table in the graphicFrame FRAME as Markdown table cells. The header row is bold."""
+def table_cells(frame, style: Style, names, sources, header: bool) -> list[list[str]]:
+    """The cells of the table in the graphicFrame FRAME as Markdown table cells. The first row is bold when HEADER is
+    true."""
     rows = []
     for k, tr in enumerate(frame.iter(qn("a:tr"))):
         row = []
         for tc in tr.findall(qn("a:tc")):
             paras = text_paras(tc.find(qn("a:txBody")))
-            text = markup(text_lines(paras), base_face="bold" if k == 0 else "regular",
+            text = markup(text_lines(paras), base_face="bold" if k == 0 and header else "regular",
                           base_color=style.colors["ink"], mono=False,
                           style=style, sources=sources, names=names, separator="<br>")
             pr = tc.find(qn("a:tcPr"))
@@ -989,21 +990,23 @@ def table_replacement(n: int, sl: Slide, k: int, t: Table, pair, style: Style, n
     key = (f"md-to-key table {k}", 0)
     if key not in pair.found_shapes or key not in pair.built_shapes:
         return None
-    found = table_cells(pair.found_shapes[key]._element, style, names, collections.defaultdict(list))
-    built = table_cells(pair.built_shapes[key]._element, style, names, collections.defaultdict(list))
+    header = t.header is not None
+    found = table_cells(pair.found_shapes[key]._element, style, names, collections.defaultdict(list), header)
+    built = table_cells(pair.built_shapes[key]._element, style, names, collections.defaultdict(list), header)
     if found == built:
         return None
     # A cell that the speaker left alone keeps its source, since Keynote shows the math of a cell as text.
-    source = [t.header] + t.rows
+    source = t.shown_rows
     found = [[source[r][c].replace("|", "\\|") if r < len(built) and c < len(built[r]) and cell == built[r][c]
               and r < len(source) and c < len(source[r]) else cell for c, cell in enumerate(row)]
              for r, row in enumerate(found)]
     width = max(len(r) for r in found)
     aligns = (t.aligns + ["l"] * width)[:width]
     delimiter = {"l": "---", "ctr": ":---:", "r": "---:"}
-    new = ["| " + " | ".join(r + [""] * (width - len(r))) + " |" for r in found[:1]]
+    rows = found if header else [[""] * width] + found
+    new = ["| " + " | ".join(r + [""] * (width - len(r))) + " |" for r in rows[:1]]
     new.append("| " + " | ".join(delimiter[a] for a in aligns) + " |")
-    new += ["| " + " | ".join(r + [""] * (width - len(r))) + " |" for r in found[1:]]
+    new += ["| " + " | ".join(r + [""] * (width - len(r))) + " |" for r in rows[1:]]
     return Replacement(t.lines[0], t.lines[1], new, f"slide {n + 1:<3} table {k + 1} {t.lines[1] - t.lines[0] + 1} "
                                                     f"lines -> {len(new)} lines   line {t.lines[0]}")
 

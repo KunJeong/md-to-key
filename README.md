@@ -257,7 +257,9 @@ A `title` property in the front matter adds a cover slide before the first slide
 | ==SpecTrum (this work)== | ==27== |
 ```
 
-A Markdown table becomes a Keynote table with one header row, so its cells, rows, and columns can be edited in Keynote. The table goes below the body text at the left margin, and each column is as wide as its widest cell. The header is bold above a black rule, and a gray rule follows every row. The delimiter row sets the alignment of each column. A cell written as `==text==` gets the fill of the kind that the stylesheet's `[table] highlight` names, and `<br>` breaks a line inside a cell.
+A Markdown table becomes a Keynote table, so its cells, rows, and columns can be edited in Keynote. The table goes below the body text at the left margin, and each column is as wide as its widest cell. The header is bold above a black rule, and a gray rule follows every row. The delimiter row sets the alignment of each column. A cell written as `==text==` gets the fill of the kind that the stylesheet's `[table] highlight` names, and `<br>` breaks a line inside a cell.
+
+A table whose header cells are all empty, such as `|  |  |`, has no header row. Every row of that table is regular text above a gray rule.
 
 ## Stylesheet
 

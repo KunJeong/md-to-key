@@ -377,16 +377,21 @@ CODE_LENGTHS = ("size", "pitch", "radius", "pad", "caption_size", "caption_top",
 
 @dataclasses.dataclass
 class Table:
-    header: list[str]
+    header: list[str] | None  # None when every header cell is empty
     aligns: list[str]  # "l", "ctr" or "r" per column
     rows: list[list[str]]
     x: float = 0
     y: float = 0
     lines: tuple[int, int] = (0, 0)  # first and last talk line of the table
-    cells: list = dataclasses.field(default_factory=list)  # runs per line per cell, header row first
+    cells: list = dataclasses.field(default_factory=list)  # runs per line per cell of each row in shown_rows
     highlights: set = dataclasses.field(default_factory=set)  # (row, column) of cells written as ==text==
     widths: list[float] = dataclasses.field(default_factory=list)
     heights: list[float] = dataclasses.field(default_factory=list)
+
+    @property
+    def shown_rows(self) -> list[list[str]]:
+        """The rows of cells that the slide shows, the header first when the table has one."""
+        return ([self.header] if self.header else []) + self.rows
 
     @property
     def w(self):
@@ -508,8 +513,8 @@ def section_line(name: str, *, divider: bool, unnumbered: bool) -> str:
 
 def parse(src: str, errors: list[str]) -> list[Slide]:
     """The slides of the talk SRC. ERRORS gets each level-1 heading, each unknown section attribute, each numbered
-    section after an unnumbered one, and the first line of text under each section heading that has no slide of its
-    own."""
+    section after an unnumbered one, the first line of text under each section heading that has no slide of its
+    own, and each table with no cells to show."""
     slides: list[Slide] = []
     heading = SectionHeading("", 0, divider=False, unnumbered=False)  # the section of the slides read next
     first_unnumbered: SectionHeading | None = None
@@ -559,7 +564,12 @@ def parse(src: str, errors: list[str]) -> list[Slide]:
             j = i + 2
             while j < len(lines) and lines[j].startswith("|"):
                 j += 1
-            current.tables.append(dataclasses.replace(parse_table(lines[i:j]), lines=(i + 1, j)))
+            table = dataclasses.replace(parse_table(lines[i:j]), lines=(i + 1, j))
+            if table.shown_rows:
+                current.tables.append(table)
+            else:
+                errors.append(f"line {i + 1}: the table has an empty header and no rows. Write text in a header cell "
+                              "or add a row below the '| --- |' line.")
             i = j - 1
         elif m := FENCE.match(ln):
             j = i + 1
@@ -589,7 +599,8 @@ def split_row(line: str) -> list[str]:
 
 
 def parse_table(block: list[str]) -> Table:
-    """A GitHub Markdown table. Like GitHub, pad short rows with empty cells and drop extra cells."""
+    """A GitHub Markdown table. Like GitHub, pad short rows with empty cells and drop extra cells. A header whose
+    cells are all empty gives a table without a header row."""
     header = split_row(block[0])
     n = len(header)
 
@@ -600,7 +611,7 @@ def parse_table(block: list[str]) -> Table:
 
     aligns = ([align(d) for d in split_row(block[1])] + ["l"] * n)[:n]
     rows = [(split_row(r) + [""] * n)[:n] for r in block[2:]]
-    return Table(header, aligns, rows)
+    return Table(header if any(header) else None, aligns, rows)
 
 
 def parse_code(lang: str, attrs: str, block: list[str], line: int) -> Code:
@@ -951,7 +962,7 @@ def set_line_spacing(p, lines: list[list[Run]], pitch: float):
 def layout_table(t: Table, y: float, style: Style):
     """Size each column to its widest cell and each row to its tallest, with the table's top at Y."""
     ts, text = style.table, style.text
-    rows = [t.header] + t.rows
+    rows = t.shown_rows
     t.highlights = {(r, c) for r, row in enumerate(rows) for c, cell in enumerate(row) if HIGHLIGHT.fullmatch(cell)}
 
     def split(cell: str, face: str) -> list[list[Run]]:
@@ -961,7 +972,7 @@ def layout_table(t: Table, y: float, style: Style):
         return [without_math(parse_inline(part, face, style.colors["ink"], style))
                 for part in re.split(r"<br\s*/?>", cell)]
 
-    t.cells = [[split(c, "bold" if r == 0 else "regular") for c in row] for r, row in enumerate(rows)]
+    t.cells = [[split(c, "bold" if r == 0 and t.header else "regular") for c in row] for r, row in enumerate(rows)]
     t.widths = [max(runs_width(line, text.size, style) for cell in column for line in cell) + 2 * ts.cell_pad_x
                 + CELL_SLACK for column in zip(*t.cells)]
     t.heights = [max(len(cell) for cell in row) * text.pitch + 2 * ts.cell_pad_y for row in t.cells]
@@ -1412,7 +1423,8 @@ def add_cell_border(tcPr, side: str, color: str | None, width: float = 0):
 
 
 def add_table(s, t: Table, style: Style):
-    """A table with a rule under the header, a lighter rule under every other row, and no other borders."""
+    """A table with a rule under the header when it has one, a lighter rule under every other row, and no other
+    borders."""
     ts = style.table
     table = s.shapes.add_table(len(t.cells), len(t.widths), P(t.x), P(t.y), P(t.w), P(t.h)).table
     table._tbl.tblPr.set("bandRow", "0")
@@ -1421,7 +1433,7 @@ def add_table(s, t: Table, style: Style):
         column.width = P(w)
     for row, h in zip(table.rows, t.heights):
         row.height = P(h)
-    rule_below = lambda r: ts.header_rule if r == 0 else ts.row_rule
+    rule_below = lambda r: ts.header_rule if r == 0 and t.header else ts.row_rule
     highlight = style.kinds[ts.highlight]
     for r, row in enumerate(t.cells):
         for c, (lines, align) in enumerate(zip(row, t.aligns)):
@@ -1871,7 +1883,8 @@ def lint(slides: list[Slide], style: Style) -> list[str]:
                 out.append(f"slide {n}: code {c.id} leaves the content area")
         for t in sl.tables:
             if t.x + t.w > width - margin or t.y + t.h > bottom:
-                out.append(f"slide {n}: table '{t.header[0][:20]}' leaves the content area ({t.w:.0f}x{t.h:.0f})")
+                name = t.shown_rows[0][0][:20]
+                out.append(f"slide {n}: table '{name}' leaves the content area ({t.w:.0f}x{t.h:.0f})")
         if not "\n".join(sl.notes).strip():
             out.append(f"slide {n}: no script")
     fs = style.footer
@@ -2107,7 +2120,7 @@ def slide_texts(sl: Slide, style: Style) -> list[str]:
     """Every text of SL that inline markup applies to, with the LaTeX of a math object written as $$math$$."""
     texts = [sl.title] + sl.body
     texts += [f"$${o.text}$$" if o.look(style).math else o.text for o in sl.objs.values() if o.kind in style.kinds]
-    texts += [cell for t in sl.tables for row in [t.header] + t.rows for cell in row]
+    texts += [cell for t in sl.tables for row in t.shown_rows for cell in row]
     return texts
 
 

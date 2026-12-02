@@ -360,6 +360,40 @@ class TitleTest(Build):
         self.assertEqual(titles, ["slide 1: 3 title lines; the limit is 2"])
 
 
+class TableTest(Build):
+    def test_an_empty_header_gives_a_table_without_a_header_row(self):
+        prs = self.pptx("""
+            ## S
+
+            ### Header
+
+            | A | B |
+            | --- | --- |
+            | a | 1 |
+
+            Script.
+
+            ### No header
+
+            |  |  |
+            | --- | --- |
+            | a | 1 |
+
+            Script.
+            """)
+        for slide, rows, bold, rule in ((0, 2, "1", "000000"), (1, 1, "0", "D5D5D5")):
+            table = shape(prs, slide, "table 0")._element
+            self.assertEqual(len(table.findall(".//" + qn("a:tr"))), rows)
+            first = table.find(".//" + qn("a:tc"))
+            self.assertEqual(first.find(".//" + qn("a:rPr")).get("b"), bold)
+            self.assertEqual(first.find(f".//{qn('a:lnB')}//{qn('a:srgbClr')}").get("val"), rule)
+
+    def test_a_table_with_an_empty_header_and_no_rows_stops_a_command(self):
+        message = self.stopping_error("## S\n\n### One\n\n|  |  |\n| --- | --- |\n\nScript.\n")
+        self.assertEqual(message, "error: line 5: the table has an empty header and no rows. Write text in a header "
+                                  "cell or add a row below the '| --- |' line.")
+
+
 class MathTest(Build):
     def test_inline_math_becomes_office_math_and_table_math_becomes_text(self):
         prs = self.pptx("""
@@ -721,6 +755,23 @@ class PullEditsTest(unittest.TestCase):
         result = self.pull(original, original.replace("| sq |", "| square |"))
         self.assertIn("| if0-t | $e_1 \\Downarrow 0$ |", result.text)
         self.assertIn("| square | ==a\\|b== |", result.text)
+        self.assertEqual(result.leftovers, [])
+
+    def test_an_edited_table_without_a_header_keeps_its_empty_header(self):
+        original = """
+            ## S
+
+            ### One
+
+            |  |  |
+            | --- | ---: |
+            | sq | 1 |
+            | if0-t | 2 |
+
+            Script.
+            """
+        result = self.pull(original, original.replace("| sq |", "| **square** |"))
+        self.assertIn("|  |  |\n| --- | ---: |\n| **square** | 1 |\n| if0-t | 2 |\n", result.text)
         self.assertEqual(result.leftovers, [])
 
     def test_edited_text_keeps_display_math_and_inline_code(self):
