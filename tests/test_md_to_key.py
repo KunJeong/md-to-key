@@ -8,6 +8,7 @@ Run them with the interpreter md-to-key is installed with:
 import contextlib
 import io
 import pathlib
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -992,6 +993,33 @@ class OpenDeckTest(Build):
         self.assertEqual(self.run_with(["talk.key"], {"state": "saved"}, "pull"),
                          "talk.key has no edits after the last build.\n")
         self.assertEqual(self.operations, ["state"])
+
+
+class KeynoteTest(Build):
+    """The Keynote app that md-to-key finds among apps in a temporary folder."""
+
+    def app(self, name: str, bundle: str):
+        contents = self.folder / name / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle}))
+
+    def test_the_app_store_keynote_is_used_alone(self):
+        self.app("Keynote.app", "com.apple.iWork.Keynote")
+        self.assertEqual(talk.find_keynote([self.folder]),
+                         talk.Keynote(self.folder / "Keynote.app", "com.apple.iWork.Keynote"))
+
+    def test_keynote_creator_studio_comes_before_the_app_store_keynote(self):
+        self.app("Keynote.app", "com.apple.iWork.Keynote")
+        self.app("Keynote Creator Studio.app", "com.apple.Keynote")
+        self.assertEqual(talk.find_keynote([self.folder]),
+                         talk.Keynote(self.folder / "Keynote Creator Studio.app", "com.apple.Keynote"))
+
+    def test_a_folder_without_keynote_stops_a_command(self):
+        self.app("Keynote Viewer.app", "org.example.viewer")
+        with self.assertRaises(SystemExit) as stop:
+            talk.find_keynote([self.folder])
+        self.assertEqual(stop.exception.code,
+                         f"Keynote is not installed in {self.folder}. Install Keynote from the App Store.")
 
 
 if __name__ == "__main__":

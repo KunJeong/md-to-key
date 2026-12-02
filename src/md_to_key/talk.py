@@ -52,9 +52,11 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import functools
 import hashlib
 import os
 import pathlib
+import plistlib
 import re
 import subprocess
 import sys
@@ -78,7 +80,8 @@ from .style import load as load_style
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEMPLATE = HERE / "assets" / "basic-white.pptx"
-KEYNOTE_APP = "/Applications/Keynote Creator Studio.app"
+KEYNOTE_IDS = ("com.apple.Keynote", "com.apple.iWork.Keynote")  # Keynote Creator Studio, then the App Store Keynote
+APP_FOLDERS = (pathlib.Path("/Applications"), pathlib.Path.home() / "Applications")
 
 FLAGS = {"mono", "square", "top", "left", "bold"}
 RELATIONS = ("right-of", "left-of", "below", "above", "in")  # keys that place an object relative to another
@@ -1938,17 +1941,48 @@ KEYNOTE_STALLED = ("Keynote did not answer within {seconds} seconds. Keynote sto
                    "locked or the display sleeps, so unlock the screen and run md-to-key again.")
 
 
-def run_keynote(args: list[str], seconds: int) -> subprocess.CompletedProcess:
-    """Run the AppleScript command ARGS, and exit with advice when Keynote does not answer within SECONDS."""
+@dataclasses.dataclass(frozen=True)
+class Keynote:
+    path: pathlib.Path
+    id: str  # the bundle id, by which AppleScript names the app
+
+
+def find_keynote(folders=APP_FOLDERS) -> Keynote:
+    """The Keynote app in FOLDERS whose bundle id comes first in KEYNOTE_IDS. Exit when FOLDERS hold neither."""
+    found = {}
+    for folder in folders:
+        for app in sorted(folder.glob("Keynote*.app")):
+            try:
+                with open(app / "Contents" / "Info.plist", "rb") as f:
+                    found.setdefault(plistlib.load(f).get("CFBundleIdentifier"), app)
+            except (OSError, plistlib.InvalidFileException):
+                continue
+    for bundle in KEYNOTE_IDS:
+        if bundle in found:
+            return Keynote(found[bundle], bundle)
+    sys.exit(f"Keynote is not installed in {' or '.join(map(str, folders))}. Install Keynote from the App Store.")
+
+
+@functools.cache
+def keynote() -> Keynote:
+    """The Keynote app that md-to-key runs."""
+    return find_keynote()
+
+
+def run_keynote(args: list[str], seconds: int, script: str) -> subprocess.CompletedProcess:
+    """Run the AppleScript SCRIPT with ARGS, and exit with advice when Keynote does not answer within SECONDS. SCRIPT
+    names Keynote by the bundle id com.apple.Keynote, which this function replaces with the id of keynote()."""
+    script = script.replace('application id "com.apple.Keynote"', f'application id "{keynote().id}"')
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=seconds)
+        return subprocess.run(["osascript", "-", *args], input=script, capture_output=True, text=True,
+                              timeout=seconds)
     except subprocess.TimeoutExpired:
         sys.exit(KEYNOTE_STALLED.format(seconds=seconds))
 
 
 def keynote_script(name: str, *args: str, seconds: int = 180) -> subprocess.CompletedProcess:
     """Run the script NAME from the keynote folder with ARGS."""
-    return run_keynote(["osascript", str(HERE / "keynote" / name), *args], seconds)
+    return run_keynote(list(args), seconds, (HERE / "keynote" / name).read_text())
 
 
 def keynote_documents() -> list[str]:
@@ -1958,7 +1992,7 @@ def keynote_documents() -> list[str]:
               "set AppleScript's text item delimiters to linefeed\n"
               "return (name of every document) as text\n"
               "end tell")
-    return [n for n in run_keynote(["osascript", "-e", script], 30).stdout.splitlines() if n]
+    return [n for n in run_keynote([], 30, script).stdout.splitlines() if n]
 
 
 def run_deck_script(key: pathlib.Path, operation: str, *args: str, command: str) -> str:
@@ -2029,7 +2063,7 @@ def prepare_overwrite(out: Outputs, *, force: bool):
 def open_in_keynote(path: pathlib.Path) -> str:
     """Open PATH in Keynote, which stays behind the other apps, and return the name of the document it opens once
     Keynote lists that document."""
-    result = keynote_script("open.applescript", KEYNOTE_APP, str(path), path.stem)
+    result = keynote_script("open.applescript", str(keynote().path), str(path), path.stem)
     if result.returncode != 0:
         sys.exit(f"Keynote could not open {path}: {result.stderr.strip()}")
     document = result.stdout.strip()
@@ -2164,7 +2198,7 @@ def build(src: pathlib.Path, *, force: bool, open_deck: bool):
     print("previews in", out.png)
     if open_deck:
         # Keynote shows the deck it already has open instead of opening a second copy.
-        subprocess.run(["open", "-a", KEYNOTE_APP, str(out.key)], check=True)
+        subprocess.run(["open", "-a", str(keynote().path), str(out.key)], check=True)
         print(f"opened {out.key.name} in Keynote")
 
 
