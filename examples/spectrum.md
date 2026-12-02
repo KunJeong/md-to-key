@@ -15,9 +15,9 @@ k3 box "Consensus client" in=c3 418x124
 h1 box "History" @117,766 235x70
 h2 box "History" @730,766 235x70
 h3 box "History" @1344,766 235x70
-n1 hi "New" right-of=h1 gap=82 142x70
-n2 hi "New" right-of=h2 gap=82 142x70
-n3 hi "New" right-of=h3 gap=82 142x70
+n1 hi "New" right-of=h1 gap=84 142x70
+n2 hi "New" right-of=h2 gap=84 142x70
+n3 hi "New" right-of=h3 gap=84 142x70
 h1 -> n1 hi
 h2 -> n2 hi
 h3 -> n3 hi
@@ -59,8 +59,8 @@ But they must still agree on what to accept and reject.
 ...
 k1,k2,k3 box
 -same,n3
-top box "Shared history + new transactions" @541,227 837x100
-top -> c1,c2,c3
+top box "Shared history + new transactions" @541,207 837x100
+top -> c1,c2,c3 bend=350
 a1 red bold "Accept" below=k1 gap=6
 a2 red bold "Accept" below=k2 gap=6
 a3 red bold "Reject" below=k3 gap=6
