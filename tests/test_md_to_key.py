@@ -53,6 +53,13 @@ class Build(unittest.TestCase):
             talk.main(list(args))
         return out.getvalue()
 
+    def stopping_error(self, source: str) -> str:
+        """The message with which `md-to-key time` stops on the talk SOURCE."""
+        path = self.write("talk.md", source)
+        with self.assertRaises(SystemExit) as stop:
+            self.run_command("time", str(path))
+        return stop.exception.code
+
 
 def shape(prs, slide: int, name: str):
     return next(s for s in prs.slides[slide].shapes if s.name == f"md-to-key {name}")
@@ -831,13 +838,6 @@ class SectionTest(Build):
     def test_a_section_name_used_numbered_and_unnumbered_keeps_the_numbered_page_number(self):
         prs = self.pptx("## Results\n\n### One\n\nScript.\n\n## Results {.unnumbered}\n\n### Two\n\nScript.\n")
         self.assertEqual([s.slide_layout._element.get("showMasterSp") for s in prs.slides], ["1", "0"])
-
-    def stopping_error(self, source: str) -> str:
-        """The message with which `md-to-key time` stops on the talk SOURCE."""
-        path = self.write("talk.md", source)
-        with self.assertRaises(SystemExit) as stop:
-            self.run_command("time", str(path))
-        return stop.exception.code
 
     def test_a_numbered_section_after_an_unnumbered_one_stops_a_command(self):
         message = self.stopping_error("## Q {.unnumbered}\n\n### One\n\nScript.\n\n## Results\n\n### Two\n\nScript.\n")
