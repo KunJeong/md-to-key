@@ -1,0 +1,278 @@
+# The house style of md-to-key decks: colors, fonts, sizes, and the look of each scene kind.
+#
+# Every length is in Keynote points on the slide, which is `width` x `height` points.
+# A color is a name from [colors] or a hex value such as "#FF644E".
+# A talk can name another stylesheet in its front matter, as `style: talk.style.toml`. That file holds only the
+# values it changes, and md-to-key reads it on top of this one.
+
+[colors]
+ink = "#000000"
+gray = "#5E5E5E"
+dim = "#929292"
+rule = "#D5D5D5"
+white = "#FFFFFF"
+box-fill = "#EAEAEA"
+coral = "#FF644E"
+coral-line = "#FF634D"
+salmon = "#FF968C"
+sky = "#55C1FF"
+azure = "#00A1FF"
+keyword = "#0076BA"
+name = "#004D7F"
+
+# A face is one font file. `family` and `bold` and `italic` are what Keynote receives, and md-to-key measures text
+# with `file`, the face at `index` in a font collection.
+[fonts.regular]
+family = "Helvetica Neue"
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 0
+
+[fonts.bold]
+family = "Helvetica Neue"
+bold = true
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 1
+
+[fonts.italic]
+family = "Helvetica Neue"
+italic = true
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 2
+
+[fonts.bolditalic]
+family = "Helvetica Neue"
+bold = true
+italic = true
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 3
+
+[fonts.medium]
+family = "Helvetica Neue Medium"
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 10
+
+[fonts.mediumitalic]
+family = "Helvetica Neue Medium"
+italic = true
+file = "/System/Library/Fonts/HelveticaNeue.ttc"
+index = 11
+
+[fonts.mono]
+family = "JetBrainsMonoNL Nerd Font"
+file = "~/Library/Fonts/JetBrainsMonoNLNerdFont-Regular.ttf"
+
+[fonts.monobold]
+family = "JetBrainsMonoNL Nerd Font"
+bold = true
+file = "~/Library/Fonts/JetBrainsMonoNLNerdFont-Bold.ttf"
+
+[slide]
+width = 1920
+height = 1080
+margin = 99           # left and right margin of the title, the body, and the footer
+content-bottom = 990  # lint reports objects that reach below this line
+link-color = "gray"   # Keynote draws every link and its underline in this color, whatever color its text has
+
+[title]
+y = 79
+size = 78
+tracking = -0.03      # character spacing as a fraction of the size
+pitch = 1.2           # line height as a fraction of the size
+color = "ink"
+
+# The body is the text written as `>` lines, set in the body placeholder of the slide layout.
+[body]
+y = 246
+size = 48
+pitch = 58            # line height
+color = "ink"
+paragraph-gap = 24    # space above a paragraph that follows another
+item-gap = 12         # space above a list item that follows a list item
+indent = 48           # indent of each list level
+bullets = ["•", "–", "•", "–", "•"]   # bullet of each list level
+bullet-color = "ink"
+bullet-size = 1.0     # bullet size as a fraction of the text size
+block-gap = 40        # between the body and the tables below it
+
+[cover]
+gap = 60              # between the cover title and the byline
+name-color = "gray"   # the part of the title up to the first colon
+
+[footer]
+y = 999
+section-size = 42
+section-pitch = 50
+section-color = "gray"
+page-size = 36
+page-pitch = 44
+page-margin = 30      # between the page number and the right side of the slide
+page-color = "gray"
+page-separator-color = "dim"
+
+# Text of scene objects and table cells. A kind with a size scales the pitch with it.
+[text]
+size = 48
+pitch = 58
+
+[code]
+size = 45
+pitch = 60
+background = "rule"
+background-alpha = 0.135
+radius = 24
+pad = 36
+caption-size = 45
+caption-color = "gray"
+caption-top = 31      # between the panel's top and the caption
+caption-height = 77   # between the caption's top and the first line of code
+mark-pad-x = 13       # space between a mark and the code it marks, left and right
+mark-pad-y = 0        # space above and below
+keyword = "keyword"
+name = "name"
+punctuation = "dim"   # brackets and comments
+numbers = false       # line numbers on every panel; a panel's `numbers` or `!numbers` overrides this
+line-numbers = "dim"  # color of the line numbers
+gutter-gap = 40       # between the line numbers and the code
+gutter-rule = "rule"  # line in the middle of the gap, or "none"
+gutter-rule-width = 2
+
+[objects]
+pad-y = 6             # space above and below the text of an auto-sized object
+gap = 40              # default gap= of right-of=, left-of=, below=, and above=
+frame-inset = 19      # space between a frame's side and an object placed in= it
+frame-top = 93        # space between a frame's top and an object placed in= it
+top-inset = 16        # space between a box's top and its text when the text sits at the top
+mark-pad-x = 6        # space between a mark and the text it marks
+mark-pad-y = 4
+infer-gap = 24        # extra space around an inference bar
+infer-rule = 3        # width of an inference bar
+label-size = 45       # the label= of an inference rule
+label-gap = 12        # between an inference bar and its label
+label-color = "gray"
+
+# Limits that md-to-key lint reports.
+[lint]
+body-lines = 3        # lines of body text on a slide, counting wrapped lines
+body-words = 25       # words of body text on a slide
+title-lines = 2       # lines of a slide title, counting wrapped lines
+arrow-length = 60     # shortest straight part that ends in an arrowhead, which covers 30 pt of it on a 6 pt line
+
+[table]
+cell-pad-x = 30
+cell-pad-y = 13
+rule-width = 3
+header-rule = "ink"
+row-rule = "rule"
+highlight = "hi"      # kind whose fill marks a cell written as ==text==
+
+# A kind is the look of a scene object. A kind that names another in `extends` starts from that kind's look.
+#
+#   fill, fill-alpha    fill color and its opacity from 0 to 1; "none" or absent for no fill
+#   line, line-width    outline color and width; "none" or absent for no outline
+#   line-dash           "dot" or "dash" for a dashed outline
+#   radius              corner radius; 0 gives square corners
+#   color               text color
+#   face                font face from [fonts]
+#   size                text size; the size of [text], or of [code] for mono text, when absent
+#   align               "left", "center", or "right"
+#   anchor              "top" or "middle": where the text sits in a box
+#   inset               horizontal space between the text and the object's side
+#   mono                true for code text, highlighted with the colors of [code]
+#   rule                true for an inference rule: premise lines, a bar, the conclusion
+#   math                true for a display equation written in LaTeX without $$
+[kinds.box]
+fill = "box-fill"
+line = "rule"
+line-width = 4
+radius = 16
+color = "ink"
+face = "medium"
+align = "center"
+anchor = "middle"
+inset = 30
+
+[kinds.hi]
+extends = "box"
+fill = "salmon"
+fill-alpha = 0.40
+line = "coral-line"
+
+[kinds.solid]
+extends = "box"
+fill = "coral-line"
+line = "none"
+color = "white"
+
+[kinds.blue]
+extends = "box"
+fill = "sky"
+line = "none"
+
+[kinds.azure]
+extends = "box"
+fill = "azure"
+line = "none"
+
+[kinds.frame]
+extends = "box"
+fill = "none"
+color = "dim"
+anchor = "top"
+
+[kinds.text]
+color = "ink"
+face = "regular"
+align = "left"
+inset = 0
+
+[kinds.note]
+extends = "text"
+color = "gray"
+
+[kinds.label]
+color = "ink"
+face = "medium"
+align = "center"
+inset = 30
+
+[kinds.dim]
+extends = "label"
+color = "dim"
+
+[kinds.red]
+extends = "label"
+color = "coral"
+
+[kinds.mark]
+extends = "hi"
+radius = 0
+
+[kinds.infer]
+extends = "label"
+face = "mono"
+mono = true
+rule = true
+
+[kinds.math]
+extends = "label"
+math = true
+
+
+# An arrow style is the look of an arrow. An arrow takes the `default` style, and each style word on its line
+# changes the properties that style sets.
+#
+#   color, width        line color and width
+#   dash                "dot" or "dash"
+#   head                false for no arrowhead
+#   gap                 space between the arrow's ends and the objects it joins
+[arrows.default]
+color = "rule"
+width = 6
+gap = 12
+
+[arrows.hi]
+color = "coral-line"
+
+[arrows.dots]
+color = "coral-line"
+dash = "dot"

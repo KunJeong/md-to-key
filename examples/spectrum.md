@@ -1,6 +1,6 @@
-# Motivation
+## Motivation
 
-## **Consensus** establishes shared history
+### **Consensus** establishes shared history
 
 > Ethereum records transactions and runs smart contracts
 > on a **shared history (blockchain)**
@@ -15,9 +15,9 @@ k3 box "Consensus client" in=c3 418x124
 h1 box "History" @117,766 235x70
 h2 box "History" @730,766 235x70
 h3 box "History" @1344,766 235x70
-n1 hi "New" right-of=h1 gap=82 142x70
-n2 hi "New" right-of=h2 gap=82 142x70
-n3 hi "New" right-of=h3 gap=82 142x70
+n1 hi "New" right-of=h1 gap=84 142x70
+n2 hi "New" right-of=h2 gap=84 142x70
+n3 hi "New" right-of=h3 gap=84 142x70
 h1 -> n1 hi
 h2 -> n2 hi
 h3 -> n3 hi
@@ -33,7 +33,7 @@ Each computer runs a consensus client, a program implementing the rules for
 consensus. To keep the history in sync, every client must make identical
 updates to the history when given the same set of transactions.
 
-## **Client diversity** limits impact of single failure
+### **Client diversity** limits impact of single failure
 
 > Independent implementations of the same rules
 
@@ -53,14 +53,14 @@ Ethereum uses independently developed clients of the same consensus rules,
 so that a defect in one client does not necessarily affect the entire network.
 But they must still agree on what to accept and reject.
 
-## **Client disagreements** can split the network
+### **Client disagreements** can split the network
 
 ```scene
 ...
 k1,k2,k3 box
 -same,n3
-top box "Shared history + new transactions" @541,227 837x100
-top -> c1,c2,c3
+top box "Shared history + new transactions" @541,207 837x100
+top -> c1,c2,c3 bend=350
 a1 red bold "Accept" below=k1 gap=6
 a2 red bold "Accept" below=k2 gap=6
 a3 red bold "Reject" below=k3 gap=6
@@ -80,9 +80,9 @@ outcomes.
 
 <!-- 1m 15s -->
 
-# Background
+## Background
 
-## **State transition** gives next state or rejection
+### **State transition** gives next state or rejection
 
 ```scene
 info note "Information needed to process blocks,\ne.g. validators and balances" @100,270
@@ -105,9 +105,9 @@ The state transition function takes these two inputs and either produces the
 next state or rejects the input. Clients should agree on rejection and on any
 resulting next state.
 
-# Problem
+## Problem
 
-## **Implicit exceptions** lead to testing gaps
+### **Implicit exceptions** lead to testing gaps
 
 > **Implicit exceptions:** exceptions hidden in operations or type behavior
 
@@ -131,9 +131,9 @@ the diverging behavior.
 
 <!-- 3m 45s -->
 
-# Methodology
+## Methodology
 
-## Each value is produced from a set of **input fields**
+### Each value is produced from a set of **input fields**
 
 ```scene
 cond box mono square "total_bal <= UINT64_MAX / 2" @479,253 962x91
@@ -151,7 +151,7 @@ Each runtime value is produced from a set of input fields during execution.
 For instance, the total balance in the target condition is a sum of certain
 balances of validators in the state.
 
-## **Input field provenance** propagates through execution
+### **Input field provenance** propagates through execution
 
 ```scene
 ...
@@ -169,7 +169,7 @@ zeroth validator's balance. Whenever values are combined and created during
 execution, their contributing field paths, or provenance, propagate through
 the values.
 
-## **Field:** Select from target condition's provenance
+### **Field:** Select from target condition's provenance
 
 ```scene
 ...
