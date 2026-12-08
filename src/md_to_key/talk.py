@@ -388,6 +388,7 @@ class Table:
     lines: tuple[int, int] = (0, 0)  # first and last talk line of the table
     cells: list = dataclasses.field(default_factory=list)  # runs per line per cell of each row in shown_rows
     highlights: set = dataclasses.field(default_factory=set)  # (row, column) of cells written as ==text==
+    total: bool = False  # whether the last row is a total row, one whose cells with text are wholly bold
     widths: list[float] = dataclasses.field(default_factory=list)
     heights: list[float] = dataclasses.field(default_factory=list)
 
@@ -976,6 +977,8 @@ def layout_table(t: Table, y: float, style: Style):
                 for part in re.split(r"<br\s*/?>", cell)]
 
     t.cells = [[split(c, "bold" if r == 0 and t.header else "regular") for c in row] for r, row in enumerate(rows)]
+    last_runs = [run for cell in t.cells[-1] for line in cell for run in line if run.text.strip()]
+    t.total = len(t.cells) > 1 and bool(last_runs) and all(style.fonts[run.face].bold for run in last_runs)
     t.widths = [max(runs_width(line, text.size, style) for cell in column for line in cell) + 2 * ts.cell_pad_x
                 + CELL_SLACK for column in zip(*t.cells)]
     t.heights = [max(len(cell) for cell in row) * text.pitch + 2 * ts.cell_pad_y for row in t.cells]
@@ -1426,8 +1429,8 @@ def add_cell_border(tcPr, side: str, color: str | None, width: float = 0):
 
 
 def add_table(s, t: Table, style: Style):
-    """A table with a rule under the header when it has one, a lighter rule under every other row, and no other
-    borders."""
+    """A table with a rule under the header and above the total row, when the table has them, a lighter rule under
+    every other row, and no other borders."""
     ts = style.table
     table = s.shapes.add_table(len(t.cells), len(t.widths), P(t.x), P(t.y), P(t.w), P(t.h)).table
     table._tbl.tblPr.set("bandRow", "0")
@@ -1436,7 +1439,8 @@ def add_table(s, t: Table, style: Style):
         column.width = P(w)
     for row, h in zip(table.rows, t.heights):
         row.height = P(h)
-    rule_below = lambda r: ts.header_rule if r == 0 and t.header else ts.row_rule
+    above_total = len(t.cells) - 2 if t.total else None
+    rule_below = lambda r: ts.header_rule if (r == 0 and t.header) or r == above_total else ts.row_rule
     highlight = style.kinds[ts.highlight]
     for r, row in enumerate(t.cells):
         for c, (lines, align) in enumerate(zip(row, t.aligns)):

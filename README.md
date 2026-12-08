@@ -277,6 +277,8 @@ A Markdown table becomes a Keynote table, so its cells, rows, and columns can be
 
 A table whose header cells are all empty, such as `|  |  |`, has no header row. Every row of that table is regular text above a gray rule.
 
+A last row in which every cell with text is wholly bold, such as `| **Total** | **39** | |`, is a total row. A black rule like the one under the header goes above it. A last row with a regular cell, such as `| **Total** | 39 | |`, stays an ordinary row.
+
 ## Stylesheet
 
 [src/md_to_key/style.toml](src/md_to_key/style.toml) holds every color, font, size, and spacing of the deck, and the look of each kind and arrow style. Its comments describe each setting. A talk can name a second stylesheet in its front matter:
