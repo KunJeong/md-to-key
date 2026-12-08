@@ -389,6 +389,35 @@ class TableTest(Build):
             self.assertEqual(first.find(".//" + qn("a:rPr")).get("b"), bold)
             self.assertEqual(first.find(f".//{qn('a:lnB')}//{qn('a:srgbClr')}").get("val"), rule)
 
+    def test_a_wholly_bold_last_row_is_a_total_row_below_the_header_rule(self):
+        prs = self.pptx("""
+            ## S
+
+            ### Total
+
+            | File | Branches | Note |
+            | --- | ---: | --- |
+            | grep.c | 272 | |
+            | dfa.c | 924 | |
+            | **Total** | **1,196** | |
+
+            Script.
+
+            ### No total
+
+            | File | Branches | Note |
+            | --- | ---: | --- |
+            | grep.c | 272 | |
+            | dfa.c | 924 | |
+            | **Total** | 1,196 | |
+
+            Script.
+            """)
+        for slide, above_last in ((0, "000000"), (1, "D5D5D5")):
+            rows = shape(prs, slide, "table 0")._element.iter(qn("a:tr"))
+            rules = [tr.find(f"{qn('a:tc')}//{qn('a:lnB')}//{qn('a:srgbClr')}").get("val") for tr in rows]
+            self.assertEqual(rules, ["000000", "D5D5D5", above_last, "D5D5D5"])
+
     def test_a_table_with_an_empty_header_and_no_rows_stops_a_command(self):
         message = self.stopping_error("## S\n\n### One\n\n|  |  |\n| --- | --- |\n\nScript.\n")
         self.assertEqual(message, "error: line 5: the table has an empty header and no rows. Write text in a header "
@@ -773,6 +802,24 @@ class PullEditsTest(unittest.TestCase):
             """
         result = self.pull(original, original.replace("| sq |", "| **square** |"))
         self.assertIn("|  |  |\n| --- | ---: |\n| **square** | 1 |\n| if0-t | 2 |\n", result.text)
+        self.assertEqual(result.leftovers, [])
+
+    def test_an_edited_total_row_stays_bold(self):
+        original = """
+            ## S
+
+            ### One
+
+            | File | Branches |
+            | --- | ---: |
+            | grep.c | 272 |
+            | dfa.c | 924 |
+            | **Total** | **1,196** |
+
+            Script.
+            """
+        result = self.pull(original, original.replace("**1,196**", "**1,197**"))
+        self.assertIn("| dfa.c | 924 |\n| **Total** | **1,197** |\n", result.text)
         self.assertEqual(result.leftovers, [])
 
     def test_edited_text_keeps_display_math_and_inline_code(self):
